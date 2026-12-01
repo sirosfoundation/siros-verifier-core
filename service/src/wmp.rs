@@ -263,6 +263,11 @@ pub struct WmpSurface {
     #[allow(dead_code)]
     config: WmpConfig,
     provider: OpenMlsProvider,
+    /// The MLS cipher suite the configured identity signer serves
+    /// (wallet-core #127 made the mismatch loud): Ed25519 serves
+    /// X25519/AES128, P-256 serves DHKEMP256/AES128. The key-package
+    /// endpoint's default.
+    served_suite: i64,
     /// The go-spocp PDP: every join decision evaluates here.
     pdp: SpocpPdp,
     /// The config-declared invites, parsed at construction (fail-fast
@@ -363,6 +368,14 @@ impl WmpSurface {
                 key_path.display()
             ));
         }
+        // The suite the signer serves (wallet-core #127: the provider
+        // refuses a suite whose signature scheme the signer does not
+        // operate, by name — the endpoint serves this one by default
+        // so the orchestrator's add flow holds by construction).
+        let served_suite = match &key_public {
+            PublicKey::Ed25519(_) => wmp_core::mls::CIPHER_SUITE_X25519_AES128_GCM,
+            PublicKey::P256(_) => wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM,
+        };
         // One provider = one WMP member: the identity string with the
         // X.509 chain as the MLS credential AND the leaf's key as the
         // signer — the key binding RFC 9420 §5.3.1 requires.
@@ -385,6 +398,7 @@ impl WmpSurface {
         Ok(Self {
             config,
             provider,
+            served_suite,
             pdp,
             config_invites,
             config_groups,
@@ -494,15 +508,10 @@ impl WmpSurface {
     /// the policy gate. The declaration must be a CONFIGURED candidate
     /// (resolve_candidate) — the caller's context is never trusted.
     /// The Welcome's own MLS GroupId must match the declaration — a
-    /// mismatch is a misdelivery, refused loudly.
-    ///
-    /// **Known limit (wallet-core #127):** the pinned provider's
-    /// process_welcome commits the group into its map before the id
-    /// is returned, so a mismatched Welcome leaves the rogue group in
-    /// the provider's in-memory state even though this method refuses
-    /// and the registry never lists it. The upstream
-    /// refuse-before-commit processing closes the window; the re-pin
-    /// drops this note.
+    /// mismatch is a misdelivery, refused loudly by the provider's
+    /// refuse-before-commit processing (`process_welcome_for_group`,
+    /// wallet-core #127): the rogue group never enters the provider's
+    /// state, and the refusal names both ids.
     pub async fn join_by_welcome(
         &self,
         declaration: &WmpGroupDeclaration,
@@ -521,20 +530,17 @@ impl WmpSurface {
                 ))
             }
         }
-        // The Welcome processes: the provider's own key store holds the
-        // KeyPackage's private key (the orchestrator added the member
-        // by this surface's KeyPackage).
+        // The Welcome processes against the DECLARED group: the
+        // provider stages it, checks the GroupId before any commit
+        // (wallet-core #127's refuse-before-commit), and the provider's
+        // key store holds the KeyPackage's private key (the
+        // orchestrator added the member by this surface's
+        // certificate-bound KeyPackage).
         use wmp_core::mls::MlsProvider as _;
         let (group_id, epoch) = self
             .provider
-            .process_welcome(welcome)
-            .map_err(|e| anyhow!("processing the Welcome: {}", e.to_rpc()))?;
-        if group_id != declaration.id {
-            return Err(anyhow!(
-                "the Welcome is for group {group_id:?} but the join was declared for {:?} — a misdelivery",
-                declaration.id
-            ));
-        }
+            .process_welcome_for_group(welcome, &declaration.id)
+            .map_err(|e| anyhow!("processing the Welcome: {}", rpc_with_data(&e.to_rpc())))?;
         let joined = JoinedGroup {
             id: group_id,
             epoch,
@@ -553,16 +559,40 @@ impl WmpSurface {
         self.joined.lock().await.clone()
     }
 
+    /// The MLS cipher suite the configured identity signer serves —
+    /// the key-package endpoint's default, so the orchestrator's add
+    /// flow names the suite the member can actually operate with in
+    /// the group.
+    pub fn served_cipher_suite(&self) -> i64 {
+        self.served_suite
+    }
+
     /// A fresh KeyPackage for this member — the orchestrator's add
     /// flow consumes it (the restart reconciliation: a restarted
     /// verifier presents a fresh package; the orchestrator re-adds).
+    /// The package is CERTIFICATE-BOUND (wallet-core #127): the
+    /// configured identity signer signs it, and a cipher suite whose
+    /// signature algorithm the signer does not serves refuses loudly
+    /// by name — never a fresh per-suite key beside the member's
+    /// credential.
     pub fn fresh_key_package(&self, cipher_suite: i64) -> Result<String> {
         use wmp_core::mls::MlsProvider as _;
         let package = self
             .provider
             .generate_key_package(cipher_suite)
-            .map_err(|e| anyhow!("the key package: {}", e.to_rpc()))?;
+            .map_err(|e| anyhow!("the key package: {}", rpc_with_data(&e.to_rpc())))?;
         Ok(package.key_package)
+    }
+}
+
+/// An RPC error's full sentence: the Display plus the structured data
+/// when the error carries it (the provider's loud refusals name their
+/// reason — the suite, the ids — in `data`, which the plain Display
+/// drops).
+fn rpc_with_data(rpc: &wmp_core::error::RpcError) -> String {
+    match &rpc.data {
+        Some(data) => format!("{rpc} {data}"),
+        None => rpc.to_string(),
     }
 }
 

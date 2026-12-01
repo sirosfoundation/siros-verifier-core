@@ -22,6 +22,22 @@ fn fixture_dir() -> std::path::PathBuf {
     dir
 }
 
+/// A P-256 orchestrator — the fixture identity's suite (suite 2 groups
+/// bind every member to ECDSA-P256 signatures, the creator included).
+fn p256_orchestrator(dns: &str) -> wmp_mls::OpenMlsProvider {
+    let kp = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let cert = rcgen::CertificateParams::new(vec![dns.to_string()])
+        .unwrap()
+        .self_signed(&kp)
+        .unwrap();
+    wmp_mls::OpenMlsProvider::for_identity_with_certificate_and_key(
+        &format!("x509:san:dns:{dns}"),
+        Some(vec![cert.der().to_vec()]),
+        Some(kp.serialize_der()),
+    )
+    .expect("the P-256 orchestrator builds")
+}
+
 /// A real key pair + self-signed chain (the identity's DNS name is
 /// `verifier.example`): the boot's leaf validation needs a real,
 /// matching chain.
@@ -358,10 +374,9 @@ async fn a_welcome_from_an_orchestrator_joins_through_the_gate() {
 
     // The orchestrator mints the group id (the stable identifier the
     // config declares).
-    let orchestrator =
-        wmp_mls::OpenMlsProvider::for_identity("x509:san:dns:sirosid-gdc-wmp-mcp.fly.dev").unwrap();
+    let orchestrator = p256_orchestrator("sirosid-gdc-wmp-mcp.fly.dev");
     let (group_id, _) = orchestrator
-        .create_group(1, &[])
+        .create_group(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM, &[])
         .expect("the group creates");
 
     let dir = fixture_dir();
@@ -376,7 +391,7 @@ async fn a_welcome_from_an_orchestrator_joins_through_the_gate() {
 
     // The member's fresh KeyPackage — the add flow consumes it.
     let key_package = surface
-        .fresh_key_package(1)
+        .fresh_key_package(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM)
         .expect("the member's key package generates");
     let (_commit, welcome) = orchestrator
         .add_member(&group_id, &key_package)
@@ -404,11 +419,15 @@ fn the_mls_group_id_from_a_created_group_round_trips() {
     // providers — the surface's join_by_welcome wraps exactly this
     // exchange, so the wire artifacts it consumes are pinned here.
     use wmp_core::mls::MlsProvider as _;
-    let orchestrator =
-        wmp_mls::OpenMlsProvider::for_identity("x509:san:dns:orchestrator.example").unwrap();
-    let member = wmp_mls::OpenMlsProvider::for_identity("x509:san:dns:verifier.example").unwrap();
-    let (group_id, _) = orchestrator.create_group(1, &[]).expect("creates");
-    let package = member.generate_key_package(1).expect("the package");
+    // Both providers are bare Ed25519 identities (no certificate chain)
+    // Bare providers take plain identity strings (the x509: scheme shape
+    // is the cert-carrying form's, and these carry no chain); the P-256
+    // orchestrator pairs with a P-256 member so the suite matches both.
+    let orchestrator = p256_orchestrator("orchestrator.example");
+    let member = p256_orchestrator("verifier.example");
+    let suite = wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM;
+    let (group_id, _) = orchestrator.create_group(suite, &[]).expect("creates");
+    let package = member.generate_key_package(suite).expect("the package");
     let (_commit, welcome) = orchestrator
         .add_member(&group_id, &package.key_package)
         .expect("adds");
@@ -430,9 +449,10 @@ async fn the_delivery_endpoint_refuses_fail_closed_over_http() {
     use wmp_core::mls::MlsProvider as _;
 
     // 1. The orchestrator mints the group (the stable id).
-    let orchestrator =
-        wmp_mls::OpenMlsProvider::for_identity("x509:san:dns:orchestrator.example").unwrap();
-    let (group_id, _) = orchestrator.create_group(1, &[]).unwrap();
+    let orchestrator = p256_orchestrator("orchestrator.example");
+    let (group_id, _) = orchestrator
+        .create_group(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM, &[])
+        .unwrap();
 
     // 2. The verifier's member identity + the config with the candidate.
     let dir = std::env::temp_dir().join(format!("wmp-endpoint-test-{}", std::process::id()));
@@ -625,9 +645,10 @@ async fn the_pdp_denial_preserves_and_the_allow_joins_the_same_welcome() {
 
     // The orchestrator mints the group; the config declares the
     // candidate; the PDP is the controllable one.
-    let orchestrator =
-        wmp_mls::OpenMlsProvider::for_identity("x509:san:dns:orchestrator.example").unwrap();
-    let (group_id, _) = orchestrator.create_group(1, &[]).unwrap();
+    let orchestrator = p256_orchestrator("orchestrator.example");
+    let (group_id, _) = orchestrator
+        .create_group(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM, &[])
+        .unwrap();
 
     let dir = fixture_dir();
     let (mut config, _) = config_with(vec![]);
@@ -639,7 +660,9 @@ async fn the_pdp_denial_preserves_and_the_allow_joins_the_same_welcome() {
     let surface = WmpSurface::new(config, &dir).expect("the surface builds");
 
     // The member's package + the Welcome (the real MLS exchange).
-    let key_package = surface.fresh_key_package(1).unwrap();
+    let key_package = surface
+        .fresh_key_package(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM)
+        .unwrap();
     let (_commit, welcome) = orchestrator.add_member(&group_id, &key_package).unwrap();
     let declaration = surface.resolve_candidate(&group_id).unwrap();
 
@@ -668,4 +691,104 @@ async fn the_pdp_denial_preserves_and_the_allow_joins_the_same_welcome() {
     let registry = surface.joined_groups().await;
     assert_eq!(registry.len(), 1, "the registry holds the join");
     assert_eq!(registry[0].id, group_id);
+}
+
+/// wallet-core #127's adoption (the 0.7.8 re-pin): a Welcome for group B
+/// delivered under a declaration for group A refuses BEFORE any commit —
+/// the rogue group never enters the provider's state, and the member can
+/// still join the group it actually declared.
+#[tokio::test]
+async fn a_mismatched_welcome_refuses_before_commit() {
+    use wmp_core::mls::MlsProvider as _;
+    let (pdp_addr, allow) = ControllablePdp::spawn();
+    allow.store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let orchestrator = p256_orchestrator("orchestrator.example");
+    let (group_a, _) = orchestrator
+        .create_group(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM, &[])
+        .unwrap();
+    let (group_b, _) = orchestrator
+        .create_group(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM, &[])
+        .unwrap();
+
+    // The declared candidate is A; the rogue Welcome is for B.
+    let dir = fixture_dir();
+    let (mut config, _) = config_with(vec![]);
+    config.join_pdp_url = format!("http://{pdp_addr}/access/v1/evaluation");
+    config.groups = vec![siros_verifier_service::wmp::WmpGroupDeclaration {
+        id: group_a.clone(),
+        via: "x509:san:dns:orchestrator.example".to_string(),
+    }];
+    let surface = WmpSurface::new(config, &dir).expect("the surface builds");
+
+    let key_package = surface
+        .fresh_key_package(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM)
+        .unwrap();
+    let (_commit_b, welcome_b) = orchestrator
+        .add_member(&group_b, &key_package)
+        .expect("the member is added to the rogue group");
+    let declaration = surface.resolve_candidate(&group_a).unwrap();
+
+    // The mismatch: B's Welcome under A's declaration. The provider's
+    // refuse-before-commit processing (process_welcome_for_group)
+    // refuses — the rogue group is never committed.
+    let err = match surface.join_by_welcome(&declaration, &welcome_b).await {
+        Ok(_) => panic!("the mismatched Welcome must refuse"),
+        Err(e) => e,
+    };
+    assert!(
+        format!("{err:#}").contains("processing the Welcome"),
+        "the refusal carries the provider's own refusal: {err:#}"
+    );
+    assert!(
+        surface.joined_groups().await.is_empty(),
+        "the refused Welcome commits nothing"
+    );
+
+    // The legitimate join still works: the misdelivery left no rogue
+    // state behind (a committed group B would not block this — but the
+    // registry holding ONLY A pins the surface contract).
+    // A FRESH package for the second group (MLS key packages are
+    // per-group material — the add flow fetches a new one each time).
+    let key_package_a = surface
+        .fresh_key_package(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM)
+        .unwrap();
+    let (_commit_a, welcome_a) = orchestrator
+        .add_member(&group_a, &key_package_a)
+        .expect("the member is added to the declared group");
+    let joined = surface
+        .join_by_welcome(&declaration, &welcome_a)
+        .await
+        .expect("the declared group joins after the misdelivery refused");
+    assert_eq!(joined.id, group_a);
+    let registry = surface.joined_groups().await;
+    assert_eq!(registry.len(), 1, "only the declared group registers");
+    assert_eq!(registry[0].id, group_a);
+}
+
+/// The 0.7.8 re-pin's served-suite derivation: the fixture's P-256
+/// identity serves the P-256 suite (the endpoint's default), and a
+/// package for the suite its signer does not serve refuses loudly —
+/// never a fresh per-suite key beside the credential (wallet-core #127).
+#[test]
+fn the_identity_serves_its_own_suite_and_refuses_the_other() {
+    let dir = fixture_dir();
+    let (config, _) = config_with(vec![]);
+    let surface = WmpSurface::new(config, &dir).expect("the surface builds");
+    assert_eq!(
+        surface.served_cipher_suite(),
+        wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM,
+        "the P-256 fixture identity serves the P-256 suite"
+    );
+    let served = surface
+        .fresh_key_package(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM)
+        .expect("the served suite's package mints");
+    assert!(!served.is_empty(), "the package carries bytes");
+    let refused = surface
+        .fresh_key_package(wmp_core::mls::CIPHER_SUITE_X25519_AES128_GCM)
+        .expect_err("the Ed25519 suite refuses for the P-256 signer");
+    assert!(
+        format!("{refused:#}").contains("does not serve"),
+        "the refusal names the mismatch: {refused:#}"
+    );
 }
