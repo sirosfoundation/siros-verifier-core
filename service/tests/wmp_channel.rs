@@ -6,7 +6,14 @@ use siros_verifier_service::wmp::{WmpConfig, WmpGroupDeclaration, WmpSurface};
 fn surface_with_group() -> WmpSurface {
     // A real MLS group created and joined: the member's own provider
     // holds the key material for the round trip.
-    let dir = std::env::temp_dir().join(format!("wmp-channel-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "wmp-channel-{}-{}",
+        std::process::id(),
+        std::thread::current()
+            .name()
+            .unwrap_or("test")
+            .replace("::", "-")
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // The same fixture shape the wmp_surface tests use: the surface's
