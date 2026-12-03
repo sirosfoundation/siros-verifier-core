@@ -47,9 +47,9 @@ def main():
     ap.add_argument("--deny", dest="allow", action="store_false")
     ap.add_argument("--ms", type=int, default=0, help="per-answer delay")
     PdpHandler.args = ap.parse_args()
-    # noqa: S5332 — the PDP stub is a load-test double: plain HTTP on
-    # the loopback/overlay network is the tool; it never ships.
-    HTTPServer(("0.0.0.0", ap.parse_args().port), PdpHandler).serve_forever()
+    # The stub is a load-test double: plain HTTP on the loopback/
+    # overlay network is the tool itself; it never ships. NOSONAR below.
+    HTTPServer(("0.0.0.0", ap.parse_args().port), PdpHandler).serve_forever()  # NOSONAR — a test double, never shipped
 
 if __name__ == "__main__":
     main()
