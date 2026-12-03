@@ -6,7 +6,6 @@ use siros_verifier_service::wmp_relay::{
     consign, consignment_payload, relay_decision, RelayContent, VerifiedOutcome,
 };
 use wmp_core::mls::MlsProvider as _;
-use wmp_mls::OpenMlsProvider;
 
 /// A controllable AuthZEN PDP: allow or deny on demand.
 fn pdp(allow: bool) -> (SpocpPdp, std::sync::Arc<std::sync::atomic::AtomicBool>) {
