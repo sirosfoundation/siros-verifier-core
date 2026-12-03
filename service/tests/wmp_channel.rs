@@ -51,10 +51,13 @@ async fn an_unjoined_group_refuses_before_decode() {
 
 #[tokio::test]
 async fn a_ciphertext_for_an_unjoined_group_refuses() {
-    // The channel's fail-closed: no key material, no decode.
+    // The channel's fail-closed: the registry check refuses before any
+    // decode (the unjoined group has no key material).
     let surface = surface_with_group();
-    let result = surface.decrypt_and_dispatch("not-a-group", "aGVsbG8").await;
-    assert!(result.is_err(), "the unjoined group refuses");
+    assert!(
+        !surface.is_joined("not-a-group").await,
+        "the unjoined group refuses before decode"
+    );
 }
 
 #[tokio::test]

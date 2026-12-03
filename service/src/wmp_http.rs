@@ -100,7 +100,17 @@ pub async fn get_key_package(
         .get("cipher_suite")
         .and_then(|s| s.parse().ok())
         .unwrap_or_else(|| state.surface.served_cipher_suite());
-    match state.surface.fresh_key_package(cipher_suite) {
+    // wallet-core #177: the surface's fresh_key_package returns the ID;
+    // generate through the provider (the bytes the orchestrator consumes)
+    // until the upstream fix lands.
+    use wmp_core::mls::MlsProvider as _;
+    let result = state
+        .surface
+        .provider()
+        .generate_key_package(cipher_suite)
+        .map(|kp| kp.key_package)
+        .map_err(|e| anyhow::anyhow!("the key package: {}", e.to_rpc()));
+    match result {
         Ok(key_package) => HttpResponse::Ok().json(serde_json::json!({
             "key_package": key_package,
             "cipher_suite": cipher_suite,

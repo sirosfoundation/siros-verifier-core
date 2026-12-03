@@ -7,7 +7,7 @@
 //! generation. The session transport (MLS decrypt → wmp-core session
 //! dispatch → the flow notifications) lands with the relay leg.
 
-use crate::wmp::{AuthZenEntity, AuthZenRequest, SpocpPdp};
+use crate::wmp::SpocpPdp;
 use anyhow::{anyhow, Context, Result};
 use jose_rs::jwk::Jwk;
 use serde::Deserialize;
@@ -145,7 +145,7 @@ impl Responder {
             .map_err(|e| ResponderError::BadRequest(format!("the verifier.present params: {e}")))?;
         // The PDP evaluation: may this verifier present to this audience?
         // (Fail-closed — an unreachable or malformed PDP denies.)
-        let request = AuthZenRequest::present(
+        let request = crate::wmp::present_request(
             &self.verifier_id,
             &params.audience,
             &params.nonce,
@@ -284,30 +284,6 @@ impl ResponderError {
         match self {
             ResponderError::PolicyDenied => ERR_POLICY_DENIED,
             ResponderError::NoMatch(_) | ResponderError::BadRequest(_) => "bad_request",
-        }
-    }
-}
-
-impl AuthZenRequest {
-    /// The presentation request: may **the verifier** present its held
-    /// credentials to this audience, for this nonce?
-    pub fn present(verifier_id: &str, audience: &str, nonce: &str, type_ids: &[String]) -> Self {
-        Self {
-            subject: AuthZenEntity {
-                kind: "verifier",
-                id: verifier_id.to_owned(),
-                properties: None,
-            },
-            resource: AuthZenEntity {
-                kind: "wmp_audience",
-                id: audience.to_owned(),
-                properties: None,
-            },
-            action: "present",
-            context: serde_json::json!({
-                "credential_type_ids": type_ids,
-                "nonce": nonce,
-            }),
         }
     }
 }

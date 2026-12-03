@@ -6,7 +6,7 @@
 //! consigns the verified material to the groups the PDP allows. The
 //! plugin never knows about WMP — the hook is a channel.
 
-use crate::wmp::{AuthZenEntity, AuthZenRequest, Decision, SpocpPdp};
+use crate::wmp::{Decision, SpocpPdp};
 use anyhow::Result;
 /// The event the plugin emits on a verified outcome (the process
 /// context the design names): what happened, who asked, what was
@@ -53,7 +53,7 @@ pub async fn relay_decision(
     group: &str,
     outcome: &VerifiedOutcome,
 ) -> Decision {
-    let request = AuthZenRequest::relay(verifier_id, group, outcome);
+    let request = crate::wmp::relay_request(verifier_id, group, outcome);
     pdp.evaluate(&request).await
 }
 
@@ -91,32 +91,6 @@ pub fn consignment_payload(content: RelayContent, outcome: &VerifiedOutcome) -> 
             "tokens": outcome.vp_tokens,
         }))
         .unwrap_or_default(),
-    }
-}
-
-impl AuthZenRequest {
-    /// The relay request: may the verifier consign this outcome's
-    /// material to the group?
-    pub fn relay(verifier_id: &str, group: &str, outcome: &VerifiedOutcome) -> Self {
-        Self {
-            subject: AuthZenEntity {
-                kind: "verifier",
-                id: verifier_id.to_owned(),
-                properties: None,
-            },
-            resource: AuthZenEntity {
-                kind: "wmp_group",
-                id: group.to_owned(),
-                properties: None,
-            },
-            action: "relay_presentation",
-            context: serde_json::json!({
-                "flow_kind": outcome.flow_kind,
-                "requester": outcome.requester,
-                "credential": outcome.credential_types,
-                "result": "verified",
-            }),
-        }
     }
 }
 

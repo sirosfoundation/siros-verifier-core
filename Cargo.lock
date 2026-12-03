@@ -2163,7 +2163,7 @@ dependencies = [
  "chrono",
  "gamlastan",
  "log",
- "reqwest",
+ "reqwest 0.13.5",
  "thiserror 2.0.21",
  "tokio",
 ]
@@ -2698,6 +2698,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -4803,6 +4804,44 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "reqwest"
+version = "0.12.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eddd3ca559203180a307f12d114c268abf583f59b03cb906fd0b3ff8646c1147"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "futures-core",
+ "http 1.5.0",
+ "http-body",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "js-sys",
+ "log",
+ "percent-encoding",
+ "pin-project-lite",
+ "quinn",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "sync_wrapper",
+ "tokio",
+ "tokio-rustls",
+ "tower",
+ "tower-http",
+ "tower-service",
+ "url",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "webpki-roots",
+]
+
+[[package]]
+name = "reqwest"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
@@ -5590,7 +5629,7 @@ dependencies = [
  "p256 0.14.0",
  "qrcode",
  "rcgen",
- "reqwest",
+ "reqwest 0.13.5",
  "serde",
  "serde_json",
  "siros-dc-matcher-core",
@@ -5622,7 +5661,7 @@ dependencies = [
  "p256 0.14.0",
  "pem 3.0.6",
  "rcgen",
- "reqwest",
+ "reqwest 0.13.5",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -5638,6 +5677,7 @@ dependencies = [
  "tunnelbana-plugins",
  "url",
  "wmp-core",
+ "wmp-member",
  "wmp-mls",
  "x509-cert",
  "zstd",
@@ -7031,7 +7071,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 [[package]]
 name = "wmp-core"
 version = "0.1.0"
-source = "git+https://github.com/sirosfoundation/siros-wallet-core?rev=57056308c5aa7d1a4a002f9d5aa0706c57a0c725#57056308c5aa7d1a4a002f9d5aa0706c57a0c725"
+source = "git+https://github.com/sirosfoundation/siros-wallet-core?rev=702a7b2#702a7b2f46972583b14b2e3876f2f8d4e74aafe3"
 dependencies = [
  "rustc-hash",
  "serde",
@@ -7041,9 +7081,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "wmp-member"
+version = "0.1.0"
+source = "git+https://github.com/sirosfoundation/siros-wallet-core?rev=702a7b2#702a7b2f46972583b14b2e3876f2f8d4e74aafe3"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "ed25519-dalek 2.2.0",
+ "p256 0.13.2",
+ "pem 3.0.6",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
+ "url",
+ "wmp-core",
+ "wmp-mls",
+ "x509-cert",
+]
+
+[[package]]
 name = "wmp-mls"
 version = "0.1.0"
-source = "git+https://github.com/sirosfoundation/siros-wallet-core?rev=57056308c5aa7d1a4a002f9d5aa0706c57a0c725#57056308c5aa7d1a4a002f9d5aa0706c57a0c725"
+source = "git+https://github.com/sirosfoundation/siros-wallet-core?rev=702a7b2#702a7b2f46972583b14b2e3876f2f8d4e74aafe3"
 dependencies = [
  "ed25519-dalek 3.0.0",
  "openmls",
