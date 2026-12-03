@@ -50,7 +50,17 @@ struct Fixture {
 /// The fixture: one held SD-JWT credential (a real issued SD-JWT with a
 /// holder key) + an unreachable-or-controllable PDP.
 fn fixture(pdp_url: String) -> Fixture {
-    let dir = std::env::temp_dir().join(format!("wmp-responder-{}", std::process::id()));
+    // One directory PER TEST: the tests run in parallel inside one
+    // process, and a shared dir would have one test's setup tearing
+    // down another's files (the CI failure on the first run).
+    let dir = std::env::temp_dir().join(format!(
+        "wmp-responder-{}-{}",
+        std::process::id(),
+        std::thread::current()
+            .name()
+            .unwrap_or("test")
+            .replace("::", "-")
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
