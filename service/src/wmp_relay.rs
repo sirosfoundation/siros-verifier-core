@@ -8,8 +8,6 @@
 
 use crate::wmp::{AuthZenEntity, AuthZenRequest, Decision, SpocpPdp};
 use anyhow::Result;
-use wmp_core::mls::MlsProvider;
-
 /// The event the plugin emits on a verified outcome (the process
 /// context the design names): what happened, who asked, what was
 /// presented.
