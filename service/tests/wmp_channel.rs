@@ -3,17 +3,6 @@
 
 use siros_verifier_service::wmp::{WmpConfig, WmpGroupDeclaration, WmpSurface};
 
-/// Convert rcgen's SEC1 EC private key PEM to the PKCS#8 form the
-/// identity loader takes (a PRIVATE KEY block).
-fn pkcs8_from_sec1(sec1_pem: &str) -> String {
-    // rcgen's serialized_der IS the PKCS#8 form already — serialize_pem
-    // wraps it as SEC1. Use the der bytes directly through the pem
-    // crate's label swap.
-    let blocks = pem::parse_many(sec1_pem).expect("the blocks");
-    let block = blocks.first().expect("one block");
-    pem::encode(&pem::Pem::new("PRIVATE KEY", block.contents()))
-}
-
 fn surface_with_group() -> WmpSurface {
     // A real MLS group created and joined: the member's own provider
     // holds the key material for the round trip.
@@ -29,11 +18,7 @@ fn surface_with_group() -> WmpSurface {
         .self_signed(&kp)
         .unwrap();
     std::fs::write(dir.join("identity_chain.pem"), cert.pem()).unwrap();
-    std::fs::write(
-        dir.join("identity_key.pem"),
-        pkcs8_from_sec1(&kp.serialize_pem()),
-    )
-    .unwrap();
+    std::fs::write(dir.join("identity_key.pem"), kp.serialize_pem()).unwrap();
     let mut config: WmpConfig = serde_json::from_value(serde_json::json!({
         "join_pdp_url": "http://127.0.0.1:1/access/v1/evaluation",
         "identity": "x509:san:dns:verifier.example",
