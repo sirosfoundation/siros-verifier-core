@@ -130,6 +130,10 @@ async fn main() -> std::io::Result<()> {
                 .route(
                     "/wmp/key-package",
                     web::get().to(siros_verifier_service::wmp_http::get_key_package),
+                )
+                .route(
+                    "/wmp/messages",
+                    web::post().to(siros_verifier_service::wmp_channel::post_message),
                 );
         }
         app.default_service(web::to(http::handle))
