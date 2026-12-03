@@ -1129,9 +1129,29 @@ pub fn parse_authzen_response(v: &Value) -> std::result::Result<PdpAnswer, Strin
 
 // ---- the backend ---------------------------------------------------------------------------
 
+/// A verified-outcome event: the WMP relay leg's input (issue #92's
+/// sibling, WMP-SURFACE §4). The plugin emits one per successful
+/// presentation; the service's [wmp] block drains it.
+#[derive(Debug, Clone)]
+pub struct VerifiedOutcomeEvent {
+    /// How the flow was invoked: `qr` | `dc-api` | `link` | `wmp-request`.
+    pub flow_kind: String,
+    /// The requester (the OIDC client id / the WMP initiator).
+    pub requester: String,
+    /// The credential type ids presented (the vct / doctype).
+    pub credential_types: Vec<String>,
+    /// The raw presentation tokens (the QERDS evidence model's
+    /// consignment payload — the raw vp_token IS the wire form).
+    pub vp_tokens: Vec<String>,
+}
+
 pub struct VpBackend {
     name: String,
     module_base: String,
+    /// The verified-outcome sink (the WMP relay leg's input): when
+    /// present, every successful presentation emits the process
+    /// context + the raw tokens.
+    outcome_sink: Option<tokio::sync::mpsc::UnboundedSender<VerifiedOutcomeEvent>>,
     cfg: VpBackendConfig,
     store: Arc<dyn FlowStore>,
     /// Adapter-owned admission cap for concurrent response verifications.
@@ -1452,6 +1472,25 @@ struct StatusListRefusal {
 }
 
 impl VpBackend {
+    /// Emit the verified-outcome event (the WMP relay leg's input).
+    /// Called on the DONE path only — refusals carry no credential
+    /// material and mint no event.
+    fn emit_outcome(&self, event: VerifiedOutcomeEvent) {
+        if let Some(sink) = &self.outcome_sink {
+            let _ = sink.send(event);
+        }
+    }
+
+    /// Attach the verified-outcome sink (the WMP relay leg's input):
+    /// the backend emits one event per successful presentation.
+    pub fn with_outcome_sink(
+        mut self,
+        sink: tokio::sync::mpsc::UnboundedSender<VerifiedOutcomeEvent>,
+    ) -> Self {
+        self.outcome_sink = Some(sink);
+        self
+    }
+
     pub fn new(
         name: &str,
         module_base: &str,
@@ -1560,6 +1599,7 @@ impl VpBackend {
             clock,
             status_list_client: None,
             zkp: None,
+            outcome_sink: None,
         })
     }
 
@@ -2247,10 +2287,11 @@ impl VpBackend {
                 // response, never truncates the resolver input.
                 let hints = issuer_jwks_hints_bounded(&opened.vp_token_text())
                     .map_err(siros_verifier_core::Error::Policy)?;
-                Ok::<_, siros_verifier_core::Error>((opened, hints, crypto_permit))
+                let raw_token = opened.vp_token_text().to_owned();
+                Ok::<_, siros_verifier_core::Error>((opened, hints, raw_token, crypto_permit))
             })
         };
-        let (opened, hints, crypto_permit) = match opened_task.await {
+        let (opened, hints, raw_token, crypto_permit) = match opened_task.await {
             Ok(Ok(pair)) => pair,
             Ok(Err(e)) => {
                 return Decision::failed(e.code(), Response::text(400, "invalid response"));
@@ -2394,6 +2435,20 @@ impl VpBackend {
                 return Decision::failed(e.code(), Response::text(500, "result cannot be sealed"));
             }
         };
+        // The WMP relay leg's input: the verified-outcome event carries
+        // the process context and the raw tokens — the relay's PDP
+        // evaluation consumes it downstream. The session's invocation
+        // kind is what the flow was opened as; the requester is the
+        // flow's requester.
+        self.emit_outcome(VerifiedOutcomeEvent {
+            flow_kind: "qr".to_owned(),
+            requester: requester.clone().unwrap_or_default(),
+            credential_types: verified
+                .iter()
+                .map(|p| p.verified.vct().to_owned())
+                .collect(),
+            vp_tokens: vec![raw_token],
+        });
         Decision::done(sealed_result)
     }
 
@@ -2536,6 +2591,7 @@ impl VpBackend {
         let Some(first) = verified.first() else {
             return Decision::failed("no_presentation", Response::text(400, "no presentation"));
         };
+        let zkp_system_id = first.system_id.clone();
         let mut data =
             match self.map_zkp(z, profile, first, matches!(channel, Channel::DcApi { .. })) {
                 Ok(d) => d,
@@ -2543,7 +2599,7 @@ impl VpBackend {
                     return Decision::failed(&code, Response::text(422, "cannot map attributes"));
                 }
             };
-        data.requester = requester;
+        data.requester = requester.clone();
         let sealed_result = match self
             .sealer
             .seal_json(&data, format!("result:{id}").as_bytes())
@@ -2553,6 +2609,20 @@ impl VpBackend {
                 return Decision::failed(e.code(), Response::text(500, "result cannot be sealed"));
             }
         };
+        // The ZKP outcome event: the proof itself is never consigned
+        // raw (it is not a transferable credential token); the relay
+        // policy may still act on the verified outcome's context.
+        self.emit_outcome(VerifiedOutcomeEvent {
+            flow_kind: if matches!(channel, Channel::DcApi { .. }) {
+                "dc-api"
+            } else {
+                "qr"
+            }
+            .to_owned(),
+            requester: requester.clone().unwrap_or_default(),
+            credential_types: vec![format!("zkp:{}", zkp_system_id)],
+            vp_tokens: Vec::new(),
+        });
         Decision::done(sealed_result)
     }
 
