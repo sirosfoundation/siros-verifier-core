@@ -362,28 +362,28 @@ fresh-key signer never minted), and the validated chain feeds the §5.6
    dependencies; the config block; the multi-group session state in the
    flow store; the boot/rehydration. *(Landed — #78.)*
 2. **The invite gate** — parse/verify; the go-spocp AuthZEN join
-   client; both channels; the fail-closed refusals. *(The client and
-   the join decision landed in #78; the signature verification and the
-   MLS join exchange land with the wallet-core 0.5.0 re-pin.)*
-3. **PDP-delegated persistent groups — the join machinery**
-   *(partially landed)*: the `[[wmp.groups]]` candidates evaluate at
-   boot ("may this entity join the group named X?"); the join fires
-   when the orchestrator delivers the Welcome — `join_by_welcome`
-   gates, verifies the declared id against the Welcome's own MLS
-   GroupId, and processes it into the registry; the fresh-KeyPackage
-   surface (`fresh_key_package`) is the orchestrator's add-flow input
-   (the restart reconciliation). The invite-channel signature
-   verification (wmp-core's `InvitationVerifier`, the sender's key
-   via `wmp.resolve`) remains; the delivery endpoint
-   (POST /wmp/joins) is the orchestrator's channel, landing with the
-   actix wiring.
+   client; both channels; the fail-closed refusals. *(Landed across #78
+   and the join machinery.)*
+3. **PDP-delegated persistent groups — the join machinery** *(landed,
+   #80 + #90)*: the `[[wmp.groups]]` candidates evaluate at boot; the
+   join fires when the orchestrator delivers the Welcome —
+   `join_by_welcome` gates, `process_welcome_for_group` verifies the
+   declared id against the Welcome's own MLS GroupId BEFORE any
+   commit (wallet-core #127's refuse-before-commit), and the fresh
+   KeyPackage surface is certificate-bound (the served suite derived
+   from the identity key).
 4. **The responder** — the request shape, the PDP evaluation, the §5.6
-   assertion generation.
+   assertion generation. *(Landed — #91: the `verifier.present` flow's
+   strict params, the fail-closed PDP evaluation, the KB-bound
+   presentation generation, the identity_assertion builder.)*
 5. **The relay leg** — the verified-outcome hook, the per-target PDP
-   evaluation with the process context, the consignment.
-6. **Tests + drills** — the invite refusal path, the multi-group
-   persistence-across-restart, the request/response round trip, the
-   relay policy branches.
+   evaluation with the process context, the consignment. *(Landed —
+   #94: the plugin's outcome sink emits the process context + the raw
+   tokens; the relay module's policy evaluation, content policy, and
+   the consignment encrypt.)*
+6. **The transport + tests** — the message channel: `POST
+   /wmp/messages` decrypts, dispatches, and encrypts the answer back
+   into the group (fail-closed on unjoined groups). *(Landed — #95.)*
 
 ## What this design deliberately is not
 
