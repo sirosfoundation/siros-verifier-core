@@ -17,7 +17,6 @@ fn pkcs8_from_sec1(sec1_pem: &str) -> String {
 fn surface_with_group() -> WmpSurface {
     // A real MLS group created and joined: the member's own provider
     // holds the key material for the round trip.
-    use wmp_core::mls::MlsProvider as _;
     let dir = std::env::temp_dir().join(format!("wmp-channel-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
