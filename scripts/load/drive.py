@@ -72,7 +72,7 @@ def one_wallet(url, hostile, result):
     start = time.monotonic()
     try:
         _, status = post_flow_start(url, hostile)
-    except Exception as e:
+    except Exception:
         # Transport failure counts as its own status class — the
         # driver's saturation picture needs the refusals AND the
         # connection failures in one table.

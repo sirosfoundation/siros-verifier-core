@@ -11,7 +11,8 @@ two modes:
                                          # PDP slower than a flow
 
 CORS-free, single-threaded, HTTP/1.1 with connection: close — the same
-shape the wmp tests use. Logs one line per request to stderr so the
+shape the wmp tests use. Plain HTTP is the point: this is a test
+double on the loopback/overlay network, never a production PDP. Logs one line per request to stderr so the
 driver can count consultancies.
 """
 import argparse
