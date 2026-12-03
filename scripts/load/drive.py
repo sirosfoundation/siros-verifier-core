@@ -17,8 +17,6 @@ Prints the p50/p95/p99 latency per status class and the refusal mix.
 import argparse
 import json
 import random
-import statistics
-import sys
 import threading
 import time
 import urllib.parse
