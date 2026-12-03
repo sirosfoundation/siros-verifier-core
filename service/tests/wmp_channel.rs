@@ -70,7 +70,6 @@ async fn a_ciphertext_for_an_unjoined_group_refuses() {
 async fn the_round_trip_through_a_joined_group() {
     // The full cycle: create a group, join it through the surface's
     // own join machinery, then encrypt+decrypt through the channel.
-    use wmp_core::mls::MlsProvider as _;
     let surface = surface_with_group();
     // The surface joins its configured group through the provider:
     // simulate by encrypting with the surface's own provider.

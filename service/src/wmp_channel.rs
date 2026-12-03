@@ -7,9 +7,7 @@
 //! the peer's `handle_request_sync`, and the response (or none, for a
 //! notification) encrypts back to the same group.
 
-use crate::wmp::WmpSurface;
 use actix_web::{web, HttpResponse};
-use base64::Engine;
 use serde::Deserialize;
 
 /// `POST /wmp/messages?group=<id>` — one encrypted WMP message.
