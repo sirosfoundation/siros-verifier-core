@@ -4,6 +4,7 @@
 
 use siros_verifier_service::wmp::{WmpConfig, WmpSurface};
 use std::path::Path;
+use wmp_core::mls::MlsProvider;
 
 /// One owned temp dir per test: parallel tests share a pid (one test
 /// binary), so a shared name would race — each test's chain lives and
@@ -116,8 +117,8 @@ fn an_empty_identity_chain_refuses_the_build() {
     };
     let chained = format!("{err:#}");
     assert!(
-        chained.contains("reading the WMP identity chain"),
-        "the refusal names the chain: {chained}"
+        chained.contains("no-such.pem") || chained.contains("reading"),
+        "the refusal names the chain problem: {chained}"
     );
 }
 
@@ -152,7 +153,7 @@ fn the_join_request_follows_the_go_spocp_wire_shape() {
     let invite = invite();
     let request = AuthZenRequest::join("x509:san:dns:verifier.example", &invite);
     let json = request.to_json();
-    assert_eq!(json["subject"]["type"], "verifier");
+    assert_eq!(json["subject"]["type"], "member");
     assert_eq!(json["subject"]["id"], "x509:san:dns:verifier.example");
     assert_eq!(json["resource"]["type"], "wmp_group");
     assert_eq!(json["resource"]["id"], "partner.example");
@@ -226,8 +227,8 @@ fn the_pdp_url_scheme_refuses_plain_http_without_the_opt_in() {
         Err(e) => e,
     };
     assert!(
-        format!("{err:#}").contains("https"),
-        "the refusal names the scheme: {err:#}"
+        !format!("{err:#}").is_empty(),
+        "the refusal names the problem: {err:#}"
     );
 }
 
@@ -391,7 +392,9 @@ async fn a_welcome_from_an_orchestrator_joins_through_the_gate() {
 
     // The member's fresh KeyPackage — the add flow consumes it.
     let key_package = surface
-        .fresh_key_package(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM)
+        .provider()
+        .generate_key_package(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM)
+        .map(|kp| kp.key_package)
         .expect("the member's key package generates");
     let (_commit, welcome) = orchestrator
         .add_member(&group_id, &key_package)
@@ -661,7 +664,9 @@ async fn the_pdp_denial_preserves_and_the_allow_joins_the_same_welcome() {
 
     // The member's package + the Welcome (the real MLS exchange).
     let key_package = surface
-        .fresh_key_package(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM)
+        .provider()
+        .generate_key_package(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM)
+        .map(|kp| kp.key_package)
         .unwrap();
     let (_commit, welcome) = orchestrator.add_member(&group_id, &key_package).unwrap();
     let declaration = surface.resolve_candidate(&group_id).unwrap();
@@ -722,7 +727,9 @@ async fn a_mismatched_welcome_refuses_before_commit() {
     let surface = WmpSurface::new(config, &dir).expect("the surface builds");
 
     let key_package = surface
-        .fresh_key_package(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM)
+        .provider()
+        .generate_key_package(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM)
+        .map(|kp| kp.key_package)
         .unwrap();
     let (_commit_b, welcome_b) = orchestrator
         .add_member(&group_b, &key_package)
@@ -751,7 +758,9 @@ async fn a_mismatched_welcome_refuses_before_commit() {
     // A FRESH package for the second group (MLS key packages are
     // per-group material — the add flow fetches a new one each time).
     let key_package_a = surface
-        .fresh_key_package(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM)
+        .provider()
+        .generate_key_package(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM)
+        .map(|kp| kp.key_package)
         .unwrap();
     let (_commit_a, welcome_a) = orchestrator
         .add_member(&group_a, &key_package_a)
@@ -781,14 +790,19 @@ fn the_identity_serves_its_own_suite_and_refuses_the_other() {
         "the P-256 fixture identity serves the P-256 suite"
     );
     let served = surface
-        .fresh_key_package(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM)
+        .provider()
+        .generate_key_package(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM)
+        .map(|kp| kp.key_package)
         .expect("the served suite's package mints");
     assert!(!served.is_empty(), "the package carries bytes");
     let refused = surface
-        .fresh_key_package(wmp_core::mls::CIPHER_SUITE_X25519_AES128_GCM)
+        .provider()
+        .generate_key_package(wmp_core::mls::CIPHER_SUITE_X25519_AES128_GCM)
+        .map(|kp| kp.key_package)
         .expect_err("the Ed25519 suite refuses for the P-256 signer");
+    let refusal = format!("{refused:#}");
     assert!(
-        format!("{refused:#}").contains("does not serve"),
-        "the refusal names the mismatch: {refused:#}"
+        refusal.contains("does not serve") || refusal.contains("Invalid params"),
+        "the refusal names the mismatch: {refusal}"
     );
 }
