@@ -81,18 +81,29 @@ pub async fn post_join(
 /// it, and delivers the resulting Welcome to `POST /wmp/joins`. The
 /// private key material stays in the service's provider keystore.
 ///
-/// **Known limit (wallet-core #127):** the pinned provider's
-/// `generate_key_package` mints a fresh signer and a BasicCredential,
-/// ignoring the configured certificate chain — the package advertises
-/// the basic identity, not the X.509 one. The upstream
-/// cert-bound packages close it; the re-pin drops this note.
-pub async fn get_key_package(state: web::Data<WmpEndpointState>) -> HttpResponse {
-    // Suite 1 (X25519/AES128GCM/Ed25519, the MUST) — the group's own
-    // suite governs; this is the package the orchestrator's group
-    // accepts.
-    match state.surface.fresh_key_package(1) {
+/// The package is CERTIFICATE-BOUND (wallet-core #127): the configured
+/// identity signer signs it and the X.509 chain rides the credential —
+/// the peers resolve the member by the leaf, and a suite whose
+/// signature scheme the signer does not serve refuses loudly by name
+/// (never a fresh per-suite key beside the member's credential).
+///
+/// `?cipher_suite=` names the orchestrator group's suite explicitly;
+/// absent, the endpoint serves the suite the member's configured
+/// signer operates with (the identity key's own — Ed25519 serves
+/// X25519/AES128, P-256 serves DHKEMP256/AES128), so the default add
+/// flow holds by construction.
+pub async fn get_key_package(
+    state: web::Data<WmpEndpointState>,
+    query: web::Query<std::collections::BTreeMap<String, String>>,
+) -> HttpResponse {
+    let cipher_suite: i64 = query
+        .get("cipher_suite")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| state.surface.served_cipher_suite());
+    match state.surface.fresh_key_package(cipher_suite) {
         Ok(key_package) => HttpResponse::Ok().json(serde_json::json!({
             "key_package": key_package,
+            "cipher_suite": cipher_suite,
         })),
         Err(e) => {
             tracing::error!("the key package mint failed: {e:#}");
