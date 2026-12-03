@@ -11,6 +11,7 @@ pub mod http;
 pub mod mongo_store;
 pub mod vc_layout;
 pub mod wmp;
+pub mod wmp_channel;
 pub mod wmp_http;
 pub mod wmp_relay;
 pub mod wmp_responder;

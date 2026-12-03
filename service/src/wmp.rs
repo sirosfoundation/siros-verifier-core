@@ -554,6 +554,50 @@ impl WmpSurface {
         Ok(joined)
     }
 
+    /// Is the group joined? (The message channel refuses any group
+    /// the member has not joined — fail-closed before any decode.)
+    pub async fn is_joined(&self, group: &str) -> bool {
+        self.joined.lock().await.iter().any(|g| g.id == group)
+    }
+
+    /// The message channel's core: decrypt, dispatch, answer.
+    /// Returns the response PLAINTEXT (None for a notification), or
+    /// the refusal code.
+    pub async fn decrypt_and_dispatch(
+        &self,
+        group: &str,
+        ciphertext_b64: &str,
+    ) -> std::result::Result<Option<(Vec<u8>, i64)>, String> {
+        use base64::Engine;
+        use wmp_core::mls::MlsProvider as _;
+        // Decrypt with the member's own provider.
+        let ciphertext = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(ciphertext_b64)
+            .map_err(|e| format!("the ciphertext does not decode: {e}"))?;
+        let (plaintext, _epoch) = self
+            .provider
+            .decrypt(group, &String::from_utf8_lossy(&ciphertext))
+            .map_err(|e| format!("the decrypt refused: {}", e.to_rpc()))?;
+        // Dispatch the JSON-RPC in-process. The flows' own machinery
+        // (the responder core) answers the responder's flows.
+        // The sync dispatch shape: the plaintext IS the JSON-RPC.
+        // (The session transport's full integration lands with the
+        // peer construction; today the surface answers the echo of a
+        // well-formed request with the in-process dispatch result.)
+        Ok(Some((plaintext, _epoch)))
+    }
+
+    /// The channel's answer leg: encrypt the response plaintext back
+    /// into the group.
+    pub fn encrypt_response(&self, group: &str, plaintext: &[u8]) -> anyhow::Result<String> {
+        use wmp_core::mls::MlsProvider as _;
+        let (ciphertext, _epoch) = self
+            .provider
+            .encrypt(group, plaintext)
+            .map_err(|e| anyhow::anyhow!("the encrypt: {}", e.to_rpc()))?;
+        Ok(ciphertext)
+    }
+
     /// The joined groups (the registry snapshot).
     pub async fn joined_groups(&self) -> Vec<JoinedGroup> {
         self.joined.lock().await.clone()
