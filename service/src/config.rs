@@ -275,10 +275,17 @@ pub struct FlowStorageConfig {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeploymentConfig {
+    /// The request-signing key's PEM path: the key signs the OpenID4VP
+    /// request objects. Relative paths resolve against the config's
+    /// directory.
     pub request_signing_key_path: String,
     pub storage: FlowStorageConfig,
+    /// The signing chain's PEM (leaf first) — the request object's `x5c`.
     pub request_certificate_chain_path: String,
+    /// The trust gate's AuthZEN endpoint (go-trust).
     pub pdp_endpoint: String,
+    /// The PDP bearer token: inline. Exactly one channel among
+    /// `pdp_bearer_token` / `_env` / `_file`.
     #[serde(default)]
     pub pdp_bearer_token: Option<String>,
     /// The env var the PDP bearer token comes from (a k8s Secret's
@@ -300,6 +307,8 @@ pub struct DeploymentConfig {
     /// The prior request certificate chain, paired with the previous key.
     #[serde(default)]
     pub previous_request_certificate_chain_path: Option<String>,
+    /// The PDP's audience identifier for the receipt's trust chain
+    /// (go-trust's `pdp_id` in the token's `aud`).
     #[serde(default)]
     pub pdp_id: Option<String>,
     /// Explicitly permit plain HTTP to a non-loopback PDP on a trusted local
@@ -309,10 +318,13 @@ pub struct DeploymentConfig {
     /// Local test-only escape hatch for a self-signed status-list endpoint.
     #[serde(default)]
     pub allow_invalid_status_list_certificates: bool,
+    /// The trust-receipt signing key id (the receipt's `kid`).
     #[serde(default)]
     pub receipt_key_id: Option<String>,
+    /// The receipt's issuer identifier.
     #[serde(default)]
     pub receipt_issuer: Option<String>,
+    /// The receipt's audience identifier.
     #[serde(default)]
     pub receipt_audience: Option<String>,
     #[serde(default)]
