@@ -42,6 +42,9 @@ jobs:
         with:
           components: rustfmt
       - run: cargo fmt --all -- --check
+      # The generated configuration reference must match the Rust
+      # source's doc comments (the drift guard).
+      - run: python3 scripts/gen-config-docs.py --check
 
   clippy:
     name: Clippy
