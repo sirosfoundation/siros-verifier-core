@@ -119,7 +119,7 @@ Configuration of a `zkp_req` (nym_auth) backend.
 | `auth_class_ref` | `Option<String>` | field default |  |
 | `verifier_id` | `String` |  | Rulebook verifier identity (`x509_san_dns:` or `semantic_id:`), which is deliberately distinct from the OpenID4VP x509_hash client ID. |
 
-## `/home/leifj/.cargo/git/checkouts/siros-wallet-core-597cb1b8c5b23ec7/702a7b2/crates/wmp-member/src/join.rs`
+## `crates/wmp-member/src/join.rs`
 
 ### `WmpConfig`
 

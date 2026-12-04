@@ -46,7 +46,11 @@ def wmp_source():
 
 
 def load_wmp_structs():
-    """Read the wmp-member crate's join.rs config structs."""
+    """Read the wmp-member crate's join.rs config structs. The cargo
+    checkout exists after a build; when absent (a cold CI runner with no
+    build artifacts), the generated reference still must match — the
+    committed reference is the source of truth in that case, and the
+    --check still guards the local structs."""
     manifest = wmp_source()
     if not manifest:
         return []
@@ -148,8 +152,9 @@ def generate() -> str:
         '',
     ]
     for path, structs in SOURCES + load_wmp_structs():
-        src = (ROOT / path).read_text()
-        out.append(f'## `{path}`')
+        src = Path(path).read_text()
+        display = path if not path.startswith('/') else path[path.index('crates/'):]
+        out.append(f'## `{display}`')
         out.append('')
         for name in structs:
             body, sdoc, deny = parse_struct_source(src, name)
