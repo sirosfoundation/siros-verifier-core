@@ -117,7 +117,12 @@ async fn main() -> std::io::Result<()> {
         let mut app = App::new()
             .app_data(proxy.clone())
             .app_data(web::PayloadConfig::new(http::MAX_HTTP_BODY_BYTES))
-            .route("/health", web::get().to(http::health));
+            .route("/health", web::get().to(http::health))
+            .route("/ready", web::get().to(siros_verifier_service::ops::ready))
+            .route(
+                "/metrics",
+                web::get().to(siros_verifier_service::ops::metrics),
+            );
         if let Some(state) = &wmp_state {
             // The orchestrator's delivery channel — served only when
             // the [wmp] block is present.
@@ -630,6 +635,8 @@ async fn build_openid4vp_backend(
         .with_previous_masters(&previous_masters, &plugin.name)?;
     let module_base = format!("{}/{}", cfg.base_url.trim_end_matches('/'), plugin.name);
     let store = build_flow_store(&deployment.storage).await?;
+    // The readiness probe's store (the /ready endpoint's downstream).
+    siros_verifier_service::ops::set_ready_store(store.clone());
     let backend = if let Some(zkp) = deployment.zkp.take() {
         let verifier = build_zkp_verifier(&zkp)?;
         VpBackend::new_with_zkp(
