@@ -1,6 +1,6 @@
 {
   "name": "@sirosfoundation/presentation-flow",
-  "version": "0.1.1",
+  "version": "1.0.0",
   "description": "Framework-free OpenID4VP presentation UI driven by DCQL",
   "keywords": [
     "openid4vp",

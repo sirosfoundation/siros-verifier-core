@@ -23,7 +23,9 @@ const flow = new PresentationFlow({
   invocations: ["qr", "dc-api", "link"],
   schemes: ["openid4vp", "haip", "haip-vp", "mdoc-openid4vp"],
   startPath: "/ui/start",
-  tenant: "example-tenant",
+  onRequestHeaders: (headers) => {
+    headers["x-tenant"] = "example-tenant";  // tenant routing via header
+  },
   onResult: (result) => showVerifiedResult(result),
   onError: (error) => showError(error),
 });
@@ -42,10 +44,13 @@ response or an error.
 ## Backend contract and tenancy
 
 `startPath` binds the library to one verifier backend. Start calls are form POSTs
-containing `dcql`, `scheme`, and, when configured, `tenant`. Backend-provided
-response, status, and completion URLs must be same-origin (or listed explicitly
-in `backendOrigins`), which prevents one tenant's start response redirecting the
-browser to another origin. The backend remains authoritative for tenant policy,
+containing `dcql` and `scheme`. The `onRequestHeaders` callback runs before EVERY
+outgoing request (the flow start, the wallet's direct_post answer, the status
+poll) and may add or remove headers — a deployment routes tenants by `x-tenant`
+header, attaches auth tokens, or sets tracing ids there. A header set to `null`
+is removed. Backend-provided response, status, and completion URLs must be
+same-origin (or listed explicitly in `backendOrigins`), which prevents one
+tenant's start response redirecting the browser to another origin. The backend remains authoritative for tenant policy,
 DCQL validation, request signing, trust, and result collection.
 
 - `POST <startPath>/qr` → `{authorization_request, qr_code, status_uri}`
