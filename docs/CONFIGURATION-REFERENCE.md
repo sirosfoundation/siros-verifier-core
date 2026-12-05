@@ -98,6 +98,7 @@ Both platform channels in one [`SecretProvider`]: `_env` references resolve thro
 | `max_concurrent_verifications` | `usize` | `default_max_concurrent_verifications()` |  |
 | `status_list_key_source` | `StatusListKeySource` | field default |  |
 | `wrprc` | `Option<String>` | field default |  |
+| `transaction_data` | `Vec<String>` | field default |  |
 | `verifier_info` | `Option<Value>` | field default |  |
 
 ### `ZkpBackendConfig`
