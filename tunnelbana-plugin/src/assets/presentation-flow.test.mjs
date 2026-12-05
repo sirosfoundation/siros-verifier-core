@@ -60,6 +60,27 @@ test("backend responses cannot cross the configured tenant origin", () => {
   assert.throws(() => assertBackendOrigin("https://other.example/vp/status", ["https://verifier.example"]));
 });
 
+test("the request-headers hook applies to every outgoing request's headers", () => {
+  // The hook is exercised through the prototype's applyRequestHeaders
+  // directly (the full constructor renders the DOM; the fixture below
+  // only needs the header logic).
+  const flow = Object.create(PresentationFlow.prototype);
+  flow.onRequestHeaders = (headers) => {
+    headers["x-tenant"] = "tenant-a";
+    headers["x-custom"] = null;
+  };
+  const headers = {"Content-Type": "application/x-www-form-urlencoded"};
+  flow.applyRequestHeaders(headers);
+  assert.equal(headers["x-tenant"], "tenant-a", "the hook added the tenant header");
+  assert(!("x-custom" in headers), "a null value removes the header");
+  // No hook: headers pass through untouched.
+  const flow2 = Object.create(PresentationFlow.prototype);
+  flow2.onRequestHeaders = null;
+  const headers2 = {"Content-Type": "text/plain"};
+  flow2.applyRequestHeaders(headers2);
+  assert.equal(headers2["Content-Type"], "text/plain", "untouched without the hook");
+});
+
 test("claim labels prefer ids and otherwise use the final path segment", () => {
   assert.equal(claimLabel({id: "Given name", path: ["given_name"]}), "Given name");
   assert.equal(claimLabel({path: ["address", "street_address"]}), "street_address");

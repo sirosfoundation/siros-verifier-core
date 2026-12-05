@@ -139,16 +139,22 @@ function createSirosSpinner() {
 }
 
 export class PresentationFlow {
-  constructor({root, presets, invocations, schemes = ["openid4vp"], startPath = "/ui/start", tenant = "", backendOrigins = [window.location.origin], dcApiAdapter = null, pollMs = 2000, onResult = null, onError = null}) {
+  constructor({root, presets, invocations, schemes = ["openid4vp"], startPath = "/ui/start", backendOrigins = [window.location.origin], dcApiAdapter = null, pollMs = 2000, onRequestHeaders = null, onResult = null, onError = null}) {
     if (!(root instanceof HTMLElement)) throw new TypeError("root must be an HTMLElement");
     if (!Array.isArray(presets) || !presets.length) throw new TypeError("at least one preset is required");
+    if (onRequestHeaders && typeof onRequestHeaders !== "function") throw new TypeError("onRequestHeaders must be a function");
     this.root = root;
     this.presets = presets;
     this.invocations = normalizeInvocations(invocations);
     this.schemes = normalizeSchemes(schemes);
     this.startPath = startPath.replace(/\/$/, "");
-    this.tenant = tenant;
     this.backendOrigins = new Set(backendOrigins);
+    // The request-headers hook: called before EVERY request the library
+    // sends (the flow start, the wallet's direct_post answer, the status
+    // poll). The callback receives the headers it may modify — a
+    // deployment can route by x-header (tenant selection) or attach
+    // auth/session tokens without forking the library.
+    this.onRequestHeaders = onRequestHeaders || null;
     this.dcApiAdapter = dcApiAdapter;
     this.pollMs = pollMs;
     this.runId = 0;
@@ -341,6 +347,19 @@ export class PresentationFlow {
     return assertBackendOrigin(value, [...this.backendOrigins], window.location.href);
   }
 
+  /// Apply the request-headers hook to a fetch() headers object. The
+  /// callback MAY mutate headers (add x-tenant, auth tokens, tracing
+  /// ids); it runs synchronously before the request goes out. A header
+  /// it sets to null is removed.
+  applyRequestHeaders(headers) {
+    if (!this.onRequestHeaders) return headers;
+    this.onRequestHeaders(headers);
+    for (const key of Object.keys(headers)) {
+      if (headers[key] === null || headers[key] === undefined) delete headers[key];
+    }
+    return headers;
+  }
+
   request() {
     try {
       this.currentDcql = JSON.parse(this.editor.value);
@@ -363,10 +382,10 @@ export class PresentationFlow {
       const form = new URLSearchParams();
       form.set("dcql", dcql);
       form.set("scheme", scheme);
-      if (this.tenant) form.set("tenant", this.tenant);
+      const startHeaders = this.applyRequestHeaders({"Content-Type": "application/x-www-form-urlencoded"});
       const response = await fetch(`${this.startPath}/${mechanism === "dc-api" ? "dc-api" : "qr"}`, {
         method: "POST",
-        headers: {"Content-Type": "application/x-www-form-urlencoded"},
+        headers: startHeaders,
         body: form,
         credentials: "same-origin",
       });
@@ -401,9 +420,10 @@ export class PresentationFlow {
     }
     const form = new URLSearchParams();
     form.set("response", data.response);
+    const answerHeaders = this.applyRequestHeaders({"Content-Type": "application/x-www-form-urlencoded"});
     const response = await fetch(this.assertBackendUrl(payload.response_uri), {
       method: "POST",
-      headers: {"Content-Type": "application/x-www-form-urlencoded"},
+      headers: answerHeaders,
       body: form,
       credentials: "same-origin",
     });
@@ -499,7 +519,8 @@ export class PresentationFlow {
   async poll(statusUri, run) {
     while (run === this.runId) {
       try {
-        const response = await fetch(statusUri, {credentials: "same-origin"});
+        const pollHeaders = this.applyRequestHeaders({});
+        const response = await fetch(statusUri, {credentials: "same-origin", headers: pollHeaders});
         if (response.ok) {
           const result = await response.json();
           if (result.status === "done") {
