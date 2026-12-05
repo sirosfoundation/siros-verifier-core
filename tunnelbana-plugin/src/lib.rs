@@ -44,6 +44,38 @@ pub use flow::{
 use tunnelbana_core::{Error, Response, Result};
 
 pub const NS: &str = "VP_BACKEND";
+
+/// The process's presentation counters (the /metrics surface, issue
+/// #102's observability gap): global atomics incremented at the
+/// presentation pipeline's decision points, rendered as Prometheus
+/// text by the service's ops endpoint. Deliberately tiny — the
+/// step-split latency stays in the timing drill (a log line per
+/// presentation); the counters answer the alerting questions:
+/// rate, refusal mix, and saturation.
+pub struct PresentationMetrics {
+    /// Presentations that delivered a verified result.
+    pub delivered: std::sync::atomic::AtomicU64,
+    /// Refusals (the stable machine codes are bucketed at read time).
+    pub refused: std::sync::atomic::AtomicU64,
+    /// The verification permits in flight (gauge up/down at acquire/release).
+    pub permits_in_flight: std::sync::atomic::AtomicI64,
+    /// The presentations in flight (gauge up/down at claim/finalize).
+    pub in_flight: std::sync::atomic::AtomicI64,
+}
+
+static METRICS: PresentationMetrics = PresentationMetrics {
+    delivered: std::sync::atomic::AtomicU64::new(0),
+    refused: std::sync::atomic::AtomicU64::new(0),
+    permits_in_flight: std::sync::atomic::AtomicI64::new(0),
+    in_flight: std::sync::atomic::AtomicI64::new(0),
+};
+
+/// The process's presentation counters (a static singleton; the
+/// Prometheus render reads this).
+pub fn metrics() -> &'static PresentationMetrics {
+    &METRICS
+}
+
 pub const FLOW_KEY: &str = "flow_id";
 
 /// Default `acr` when the deployment names no `auth_class_ref` (issue #84):
@@ -1866,6 +1898,17 @@ impl VpBackend {
             TerminalOutcome::Done(_) => Some(new_response_code()),
             TerminalOutcome::Failed { .. } => None,
         };
+        match &outcome {
+            TerminalOutcome::Done(_) => metrics()
+                .delivered
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            TerminalOutcome::Failed { .. } => metrics()
+                .refused
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        };
+        metrics()
+            .in_flight
+            .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         match self
             .store
             .finish(
@@ -2042,6 +2085,9 @@ impl VpBackend {
         {
             Ok(ClaimResult::Claimed(flow)) => {
                 drop(_claim_timer);
+                metrics()
+                    .in_flight
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 *flow
             }
             Ok(ClaimResult::Unknown) => {
