@@ -995,7 +995,8 @@ pub fn verify(
             // binding entries the verifier never sent is a mismatch the
             // verifier must not silently accept.
             if !transaction_data.is_empty() {
-                let Some(hashes) = kbc.get("transaction_data_hashes").and_then(Value::as_array) else {
+                let Some(hashes) = kbc.get("transaction_data_hashes").and_then(Value::as_array)
+                else {
                     return Err(policy(
                         "the KB-JWT carries no transaction_data_hashes — the wallet did not bind the served transaction data",
                     ));

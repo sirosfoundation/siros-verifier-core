@@ -59,6 +59,7 @@ fn dcql(claims: &[&str]) -> Value {
 fn start(w: &World, q: Value) -> (String, Session) {
     let signer = software_signer(&w.verifier_key).unwrap();
     let cfg = RequestConfig {
+        transaction_data: Vec::new(),
         response_uri: "https://verify.example/resp".into(),
         dcql_query: q,
         ttl_secs: 300,
@@ -103,6 +104,7 @@ fn the_caller_client_id_becomes_the_jars_claim_and_the_sessions() {
     let w = world();
     let signer = software_signer(&w.verifier_key).unwrap();
     let cfg = RequestConfig {
+        transaction_data: Vec::new(),
         response_uri: "https://verify.example/resp".into(),
         dcql_query: dcql(&["given_name"]),
         ttl_secs: 300,
@@ -252,6 +254,7 @@ fn dc_api_uses_the_browser_origin_for_holder_binding() {
     let w = world();
     let signer = software_signer(&w.verifier_key).unwrap();
     let cfg = RequestConfig {
+        transaction_data: Vec::new(),
         response_uri: "https://verify.example/resp".into(),
         dcql_query: dcql(&["given_name"]),
         ttl_secs: 300,
@@ -308,6 +311,7 @@ fn dc_api_origin_must_be_a_bare_http_origin() {
     let w = world();
     let signer = software_signer(&w.verifier_key).unwrap();
     let cfg = RequestConfig {
+        transaction_data: Vec::new(),
         response_uri: "https://verify.example/resp".into(),
         dcql_query: dcql(&[]),
         ttl_secs: 300,
@@ -887,6 +891,7 @@ fn mdoc_query() -> Value {
 fn start_mdoc(w: &World, dc_api: bool) -> (String, Session) {
     let signer = software_signer(&w.verifier_key).unwrap();
     let cfg = RequestConfig {
+        transaction_data: Vec::new(),
         response_uri: "https://verify.example/resp".into(),
         dcql_query: mdoc_query(),
         ttl_secs: 300,
@@ -982,6 +987,7 @@ fn mixed_sd_jwt_and_mdoc_presentations_stay_distinct() {
         .unwrap()
         .insert(0, dcql(&["given_name"])["credentials"][0].clone());
     let cfg = RequestConfig {
+        transaction_data: Vec::new(),
         response_uri: "https://verify.example/resp".into(),
         dcql_query: query,
         ttl_secs: 300,
@@ -1047,6 +1053,7 @@ fn mdoc_rejects_wrong_doctype_missing_claims_and_wrong_handover() {
     wrong_doctype["credentials"][0]["meta"]["doctype_value"] = json!("org.example.other");
     let signer = software_signer(&w.verifier_key).unwrap();
     let cfg = RequestConfig {
+        transaction_data: Vec::new(),
         response_uri: session.response_uri.clone(),
         dcql_query: wrong_doctype,
         ttl_secs: 300,
@@ -1091,6 +1098,7 @@ fn mdoc_rejects_missing_claim_and_remote_device_mac() {
         .unwrap()
         .push(json!({"path": ["eu.europa.ec.eudi.pid.1", "not_released"]}));
     let cfg = RequestConfig {
+        transaction_data: Vec::new(),
         response_uri: "https://verify.example/resp".into(),
         dcql_query: query,
         ttl_secs: 300,
@@ -1147,6 +1155,7 @@ fn encrypted_response_metadata_matches_openid4vp_1_0() {
     let w = world();
     let signer = software_signer(&w.verifier_key).unwrap();
     let cfg = RequestConfig {
+        transaction_data: Vec::new(),
         response_uri: "https://verify.example/resp".to_owned(),
         dcql_query: json!({
             "credentials": [{
@@ -1229,6 +1238,7 @@ fn plain_direct_post_round_trips_without_the_jwe_layer() {
     let w = world();
     let signer = software_signer(&w.verifier_key).unwrap();
     let cfg = RequestConfig {
+        transaction_data: Vec::new(),
         response_uri: "https://verify.example/resp".to_owned(),
         dcql_query: dcql(&["given_name"]),
         ttl_secs: 300,

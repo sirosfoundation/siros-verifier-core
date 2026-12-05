@@ -291,6 +291,7 @@ fn build_full(
         mdoc_role: String::new(),
         request_ttl_secs: cfg.request_ttl_secs,
         request_uri_method: "get".into(),
+        transaction_data: Vec::new(),
         auth_class_ref: cfg.auth_class_ref.clone(),
         processing_lease_secs: limits.0,
         processing_deadline_secs: limits.1,

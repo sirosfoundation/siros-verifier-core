@@ -10,6 +10,7 @@ fn session() -> siros_verifier_core::oid4vp::Session {
     let (cert, key) = self_signed_ec("verifier.example", "ES256");
     let signer = software_signer(&key).unwrap();
     let cfg = RequestConfig {
+        transaction_data: Vec::new(),
         response_uri: "https://v.example/r/x".into(),
         dcql_query: serde_json::json!({"credentials": []}),
         ttl_secs: 300,
