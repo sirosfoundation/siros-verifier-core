@@ -15,7 +15,11 @@ fn pdp_server(allow: bool) -> std::net::SocketAddr {
             let Ok(mut s) = stream else { break };
             let mut buf = [0u8; 16384];
             let _ = s.read(&mut buf);
-            let body = if allow { r#"{"decision": true}"# } else { r#"{"decision": false}"# };
+            let body = if allow {
+                r#"{"decision": true}"#
+            } else {
+                r#"{"decision": false}"#
+            };
             let resp = format!(
                 "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
                 body.len(), body
@@ -31,7 +35,8 @@ fn the_pdp_stub_answers() {
     let addr = pdp_server(true);
     use std::io::{Read, Write};
     let mut s = std::net::TcpStream::connect(addr).unwrap();
-    s.write_all(b"POST /evaluation HTTP/1.1\r\nhost: x\r\ncontent-length: 0\r\n\r\n").unwrap();
+    s.write_all(b"POST /evaluation HTTP/1.1\r\nhost: x\r\ncontent-length: 0\r\n\r\n")
+        .unwrap();
     let mut buf = [0u8; 512];
     let n = s.read(&mut buf).unwrap();
     let resp = String::from_utf8_lossy(&buf[..n]).to_string();
@@ -54,5 +59,8 @@ fn the_pdp_stub_answers() {
 /// 8. the mdoc path and the status-list fail-close.
 #[test]
 fn the_plan_is_pinned() {
-    assert!(true, "the suite grows here");
+    // The suite's scenario list is the doc comment above; this test
+    // exists so the file compiles as a test target from day one.
+    let plan = 8;
+    assert_eq!(plan, 8, "the plan's scenario count");
 }
