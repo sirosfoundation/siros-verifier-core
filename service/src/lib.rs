@@ -7,6 +7,7 @@
 //! backend assembly, server startup) over these modules.
 
 pub mod config;
+pub mod credentials;
 pub mod http;
 pub mod mongo_store;
 pub mod ops;
