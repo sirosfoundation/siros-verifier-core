@@ -1,7 +1,7 @@
 //! The readiness and metrics endpoints: the single-tenant operational
 //! surface (the deployment gaps' #1 item, issue #102).
 
-use actix_web::{web, HttpResponse};
+use actix_web::HttpResponse;
 use std::sync::Arc;
 
 use siros_verifier_core_tunnelbana::FlowStore;
