@@ -18,6 +18,7 @@ fuzz_target!(|data: &[u8]| {
             aud: &fixture.aud,
             nonce: &fixture.nonce,
             max_age_secs: 300,
+            transaction_data: &[],
         },
     );
     let _ = verify(presentation, &fixture.resolver, &params);

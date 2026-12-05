@@ -57,6 +57,7 @@ fn main() {
             aud: "v",
             nonce: "n",
             max_age_secs: 300,
+            transaction_data: &[],
         },
     );
     time("sd-jwt vc verify (2 ES256 verifies)", 500, || {

@@ -41,6 +41,11 @@ pub struct RequestConfig {
     /// Explicit client ID for formats that require a different scheme from the
     /// default x509_hash. `zkp_req` uses x509_san_dns or semantic_id.
     pub client_id: Option<String>,
+    /// The transaction-data entries to serve in the request (TS12): the
+    /// base64url-encoded JSON objects the wallet validates, displays, and
+    /// binds into its KB. Empty for deployments that arm no transaction
+    /// (the default).
+    pub transaction_data: Vec<String>,
     /// The caller-supplied nonce (the CS-15 §5.6 assertion model: the
     /// consignment session's challenge reaches the wallet's KB proof
     /// through the request's nonce). `None` generates a fresh random
@@ -100,6 +105,12 @@ pub struct Session {
     /// flows leave this unset and use `client_id` instead.
     #[serde(default)]
     pub dc_api_origin: Option<String>,
+    /// The transaction-data entries served in the request (TS12): the
+    /// original base64url strings, kept so the presentation's KB can be
+    /// checked against exactly these — a wallet that binds different
+    /// entries (or none) is refused at verification.
+    #[serde(default)]
+    pub transaction_data: Vec<String>,
 }
 
 impl Session {
@@ -484,6 +495,9 @@ fn create_request_with_response_mode(
         enc_key,
         response_mode: response_mode.to_owned(),
         dc_api_origin: dc_api_origin.map(str::to_owned),
+        // TS12: the served entries — verification re-checks the wallet's
+        // transaction_data_hashes against exactly these.
+        transaction_data: cfg.transaction_data.clone(),
     };
 
     let mdoc_requested = cfg
@@ -563,6 +577,15 @@ fn create_request_with_response_mode(
         payload["expected_origins"] = json!([origin]);
     } else {
         payload["response_uri"] = json!(cfg.response_uri);
+    }
+    // TS12: the transaction-data entries ride the signed request — the
+    // wallet validates them, displays them, and binds each entry's
+    // original base64url string into its KB's transaction_data_hashes.
+    // The alg the verifier will accept at verification is named
+    // alongside (sha-256 — the only alg this verifier verifies).
+    if !cfg.transaction_data.is_empty() {
+        payload["transaction_data"] = json!(cfg.transaction_data);
+        payload["transaction_data_hashes_alg"] = json!(["sha-256"]);
     }
     // The 472-2 EAAP profile's registrar surface (RO-01): when the
     // deployment configures a registrar dataset and/or a WRPRC, the
@@ -1180,6 +1203,7 @@ pub fn process_opened_response(
             aud: &audience,
             nonce: &session.nonce,
             max_age_secs: 300,
+            transaction_data: &session.transaction_data,
         },
     );
     let mut out = Vec::new();

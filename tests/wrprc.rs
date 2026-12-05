@@ -374,6 +374,7 @@ fn the_request_carries_verifier_info_per_the_472_2_profile() {
     let signer = oid4vp::software_signer(&verifier_key).unwrap();
     let wrprc = mint_wrprc(&register_claims());
     let cfg = RequestConfig {
+        transaction_data: Vec::new(),
         response_uri: "https://verifier.example/vp/response".into(),
         dcql_query: json!({"credentials": [{
             "id": "pid", "format": "dc+sd-jwt",
@@ -422,6 +423,7 @@ fn an_unconfigured_request_carries_no_verifier_info() {
     let (verifier_cert, verifier_key) = verifier();
     let signer = oid4vp::software_signer(&verifier_key).unwrap();
     let cfg = RequestConfig {
+        transaction_data: Vec::new(),
         response_uri: "https://verifier.example/vp/response".into(),
         dcql_query: json!({"credentials": [{
             "id": "pid", "format": "dc+sd-jwt",
@@ -456,6 +458,7 @@ fn a_malformed_wrprc_fails_the_arm_and_a_forged_dataset_fails_the_build() {
     claims.as_object_mut().unwrap().remove("sub");
     let bad = sign_raw(&key, "rc-wrp+jwt", &claims, std::slice::from_ref(&cert));
     let cfg = RequestConfig {
+        transaction_data: Vec::new(),
         response_uri: "https://verifier.example/vp/response".into(),
         dcql_query: json!({"credentials": [{
             "id": "pid", "format": "dc+sd-jwt",

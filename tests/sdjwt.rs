@@ -52,6 +52,7 @@ fn params(aud: &'static str, nonce: &'static str) -> VerifyParams<'static> {
     VerifyParams::new(
         NOW,
         HolderBinding::Required {
+            transaction_data: &[],
             aud,
             nonce,
             max_age_secs: 300,
@@ -911,6 +912,7 @@ fn an_expired_session_is_refused_on_the_split_path_too() {
     let mut enc_key = ec_jwk("ECDH-ES", "enc-1");
     enc_key.use_ = Some("enc".to_owned());
     let session = Session {
+        transaction_data: Vec::new(),
         client_id: "x509_hash:test".to_owned(),
         nonce: "n".to_owned(),
         state: "s".to_owned(),
@@ -943,4 +945,123 @@ fn an_expired_session_is_refused_on_the_split_path_too() {
     .unwrap_err();
     assert_eq!(err.code(), "policy");
     assert!(err.to_string().contains("expired"), "{err}");
+}
+
+// ---- TS12: the transaction-data binding (issue #108) -------------------------
+
+mod ts12_transaction_data {
+    use super::*;
+
+    /// Build a KB-minted presentation whose KB carries the given
+    /// transaction_data_hashes: issue the SD-JWT with the fx fixture,
+    /// then hand-mint the KB with the hashes in its claims.
+    fn td_presentation(f: &Fx, td_hashes: Option<Vec<String>>) -> String {
+        let issued = issue(&f.issuer, &spec(f)).unwrap();
+        let prefix = if issued.disclosures.is_empty() {
+            issued.jwt.clone()
+        } else {
+            format!("{}~{}", issued.jwt, issued.disclosures.join("~"))
+        };
+        // The verifier's split() hashes everything BEFORE the KB — the
+        // disclosures AND the trailing ~ that separates them from the KB.
+        let sd_hash = {
+            use base64::Engine;
+            use sha2::Digest;
+            let mut h = sha2::Sha256::new();
+            h.update(prefix.as_bytes());
+            h.update(b"~");
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(h.finalize())
+        };
+        let mut claims = json!({
+            "aud": "https://rp.example", "nonce": "nonce-value",
+            "iat": NOW, "sd_hash": sd_hash,
+        });
+        if let Some(h) = td_hashes {
+            claims["transaction_data_hashes"] = json!(h);
+        }
+        let mut header = JoseHeader::new("ES256");
+        header.typ = Some("kb+jwt".to_owned());
+        let kb = jose_rs::jws::compact::sign_with_jwk_options(
+            &f.holder,
+            &serde_json::to_vec(&claims).unwrap(),
+            &header,
+            &Default::default(),
+        )
+        .unwrap();
+        format!("{prefix}~{kb}")
+    }
+
+    fn td_hash(entry: &str) -> String {
+        use base64::Engine;
+        use sha2::Digest;
+        let mut h = sha2::Sha256::new();
+        h.update(entry.as_bytes());
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(h.finalize())
+    }
+
+    fn td_params(entries: &[String]) -> VerifyParams<'static> {
+        let leaked: &'static [String] = Box::leak(entries.to_vec().into_boxed_slice());
+        VerifyParams::new(
+            NOW,
+            HolderBinding::Required {
+                aud: "https://rp.example",
+                nonce: "nonce-value",
+                max_age_secs: 300,
+                transaction_data: leaked,
+            },
+        )
+    }
+
+    #[test]
+    fn a_served_transaction_binds_through_the_kb_hashes() {
+        let f = fx();
+        let entries = vec!["eyJhbGciOiJub25lIn0.e30".to_owned()];
+        let p = td_presentation(&f, Some(vec![td_hash(&entries[0])]));
+        assert!(
+            verify(&p, &resolver(&f), &td_params(&entries)).is_ok(),
+            "the matching hashes bind"
+        );
+    }
+
+    #[test]
+    fn a_wallet_that_did_not_bind_the_transaction_refuses() {
+        let f = fx();
+        let entries = vec!["eyJhbGciOiJub25lIn0.e30".to_owned()];
+        let p = td_presentation(&f, None); // No transaction_data_hashes.
+        let err = match verify(&p, &resolver(&f), &td_params(&entries)) {
+            Ok(_) => panic!("must refuse"),
+            Err(e) => e,
+        };
+        assert!(
+            format!("{err}").contains("no transaction_data_hashes"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_wrong_transaction_hash_refuses() {
+        let f = fx();
+        let entries = vec!["eyJhbGciOiJub25lIn0.e30".to_owned()];
+        let p = td_presentation(&f, Some(vec![td_hash("a-different-entry")]));
+        let err = match verify(&p, &resolver(&f), &td_params(&entries)) {
+            Ok(_) => panic!("must refuse"),
+            Err(e) => e,
+        };
+        assert!(format!("{err}").contains("do not match"), "{err}");
+    }
+
+    #[test]
+    fn a_kb_hashing_transaction_the_verifier_never_served_refuses() {
+        let f = fx();
+        // NO entries served; the wallet presents hashes anyway.
+        let p = td_presentation(&f, Some(vec![td_hash("entry")]));
+        let err = match verify(&p, &resolver(&f), &td_params(&[])) {
+            Ok(_) => panic!("must refuse"),
+            Err(e) => e,
+        };
+        assert!(
+            format!("{err}").contains("served no transaction data"),
+            "{err}"
+        );
+    }
 }

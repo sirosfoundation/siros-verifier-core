@@ -55,6 +55,7 @@ fn vc_issued_sd_jwt_vc_verifies() {
             aud,
             nonce,
             max_age_secs: 300,
+            transaction_data: &[],
         },
     );
     let r = verify(v["presentation"].as_str().unwrap(), &StaticKey(issuer), &p)
@@ -80,6 +81,7 @@ fn vc_issued_sd_jwt_vc_verifies() {
                 aud: a,
                 nonce: n,
                 max_age_secs: 300,
+                transaction_data: &[],
             },
         );
         assert!(verify(

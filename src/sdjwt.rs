@@ -334,10 +334,14 @@ pub fn jwk_from_cert_der(der: &[u8]) -> Result<Jwk> {
 #[derive(Clone, Debug)]
 pub enum HolderBinding<'a> {
     /// A key-binding JWT is required; aud and nonce must match.
+    /// `transaction_data` carries the TS12 entries the request served
+    /// (their original base64url strings): when non-empty, the KB must
+    /// carry transaction_data_hashes matching exactly these.
     Required {
         aud: &'a str,
         nonce: &'a str,
         max_age_secs: i64,
+        transaction_data: &'a [String],
     },
     /// No key binding expected. A KB-JWT in the input is an error.
     NotRequired,
@@ -952,6 +956,7 @@ pub fn verify(
                 aud,
                 nonce,
                 max_age_secs,
+                transaction_data,
             },
             Some(kb),
         ) => {
@@ -979,6 +984,44 @@ pub fn verify(
             let expected = hash.digest_b64u(sd_hash_input.as_bytes());
             if kbc.get("sd_hash").and_then(Value::as_str) != Some(expected.as_str()) {
                 return Err(integrity("KB-JWT sd_hash does not match the presentation"));
+            }
+            // TS12: the transaction-data binding. When the request served
+            // transaction data, the KB MUST carry transaction_data_hashes
+            // matching exactly the served entries' digests — the wallet
+            // cannot skip the transaction (a wallet that ignored the
+            // entries signs without them; the user never saw the
+            // transaction). When NO transaction data was served, a KB
+            // carrying transaction_data_hashes is refused: the wallet
+            // binding entries the verifier never sent is a mismatch the
+            // verifier must not silently accept.
+            if !transaction_data.is_empty() {
+                let Some(hashes) = kbc.get("transaction_data_hashes").and_then(Value::as_array)
+                else {
+                    return Err(policy(
+                        "the KB-JWT carries no transaction_data_hashes — the wallet did not bind the served transaction data",
+                    ));
+                };
+                let expected_hashes: Vec<String> = transaction_data
+                    .iter()
+                    .map(|entry| {
+                        use base64::Engine;
+                        base64::engine::general_purpose::URL_SAFE_NO_PAD
+                            .encode(hash.digest(entry.as_bytes()))
+                    })
+                    .collect();
+                let presented_hashes: Vec<String> = hashes
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect();
+                if !presented_hashes.iter().all(|h| expected_hashes.contains(h)) {
+                    return Err(integrity(
+                        "the KB-JWT's transaction_data_hashes do not match the served transaction data",
+                    ));
+                }
+            } else if kbc.get("transaction_data_hashes").is_some() {
+                return Err(policy(
+                    "the KB-JWT carries transaction_data_hashes but the request served no transaction data",
+                ));
             }
         }
     }
