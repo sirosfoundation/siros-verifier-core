@@ -87,6 +87,36 @@ verifier presents a fresh KeyPackage, the orchestrator re-adds). The
 Welcomes are re-delivered. A WMP redeploy is: stop → start → the
 orchestrator's reconciliation — documented in WMP-SURFACE.
 
+### 1.4a The rotation ceremonies (the runbook)
+
+Two keys rotate; each has a retention window and an ordering that a
+mis-sequenced deploy gets wrong silently (in-flight flows refuse).
+
+**The state-encryption key** (`state_encryption_key` +
+`previous_state_encryption_keys`):
+1. Append the CURRENT key to `previous_state_encryption_keys`, set the
+   NEW key as `state_encryption_key` — one config change, deployed to
+   every replica together.
+2. Deploy. Every replica now seals with the new key and decrypts
+   both. In-flight flows (sealed under the old key) complete.
+3. Wait the flow TTL (`request_ttl_secs`, default 300s — plus the
+   retention grace) on EVERY replica.
+4. Remove the old key from `previous_state_encryption_keys` and
+   deploy again.
+
+A replica with only the new key refuses a pre-rotation flow's
+state — the same multi-replica coordination the request-signing
+rotation needs (CONFIGURATION.md's note).
+
+**The request-signing pair** (`previous_request_signing_key_path` +
+`previous_request_certificate_chain_path`):
+The same shape, both paths together or neither, the window covering
+`request_ttl_secs` (CONFIGURATION.md's full section).
+
+**The ordering rule for both**: never swap the old key out in the
+same deploy that swaps the new key in — the append happens first,
+the removal happens in a later deploy after the TTL has passed.
+
 ### 1.5 Observability
 
 The per-presentation timing line is the core tool:
