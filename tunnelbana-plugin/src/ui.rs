@@ -167,6 +167,16 @@ impl UiFrontend {
                     if oid4vp::validate_dcql_query(&dcql).is_err() {
                         continue;
                     }
+                    // Issue #98 (the data half of #43): a registry claim
+                    // may carry no id — its path descending into a JSON-LD
+                    // language map (["credentialSubject","givenName","und"])
+                    // left the UI showing BCP-47 tags. Derive the id here,
+                    // server-side, so EVERY consumer gets one: the last
+                    // non-language-tag path segment (the same rule the
+                    // JS's claimLabel applies at render time — but at the
+                    // source, so catalogues, drill logs and any other
+                    // reader see the claim's NAME, not the tag).
+                    let dcql = ensure_claim_ids(dcql);
                     merge_available_claims(&mut presets, &dcql);
                     if ids.contains(id) {
                         continue;
@@ -204,6 +214,79 @@ fn same_credential_profile(left: &Value, right: &Value) -> bool {
         && left.iter().zip(right).all(|(left, right)| {
             left.get("format") == right.get("format") && left.get("meta") == right.get("meta")
         })
+}
+
+/// Issue #98: derive `id` for catalog DCQL claims that lack one. The
+/// VCTM's language-map paths end in BCP-47 tags; the claim's name is
+/// the last segment that is not a language tag. Claims that carry an
+/// id are untouched.
+fn ensure_claim_ids(dcql: Value) -> Value {
+    let mut dcql = dcql;
+    let Some(credentials) = dcql.get_mut("credentials").and_then(Value::as_array_mut) else {
+        return dcql;
+    };
+    for credential in credentials.iter_mut() {
+        let Some(claims) = credential.get_mut("claims").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for claim in claims.iter_mut() {
+            let has_id = claim.get("id").and_then(Value::as_str).is_some();
+            if has_id {
+                continue;
+            }
+            let Some(path) = claim.get("path").and_then(Value::as_array) else {
+                continue;
+            };
+            // The last segment that is not a BCP-47 language tag — the
+            // same rule the presentation-flow JS applies at render
+            // time; the id needs at least a claim name under a payload
+            // root (a two-segment ["root","claim"] path's last segment
+            // IS the claim name, and some claim names are registered
+            // language codes — keep the JS's guard: strip only when
+            // more than one segment remains below the root).
+            let mut last = path.len();
+            while last > 2 && is_language_tag(&path[last - 1]) {
+                last -= 1;
+            }
+            if last == 0 {
+                continue;
+            }
+            if let Some(name) = path.get(last - 1).and_then(Value::as_str) {
+                claim["id"] = Value::String(name.to_owned());
+            }
+        }
+    }
+    dcql
+}
+
+/// A BCP-47 language tag shape (the JSON-LD language-map key):
+/// 2-3 letter primary, optional subtags, all alphanumeric.
+fn is_language_tag(value: &Value) -> bool {
+    let Some(tag) = value.as_str() else {
+        return false;
+    };
+    let mut parts = tag.split('-');
+    let Some(primary) = parts.next() else {
+        return false;
+    };
+    let primaries = [
+        "aa", "ab", "ae", "af", "ak", "am", "an", "ar", "as", "av", "ay", "az", "ba", "be", "bg",
+        "bh", "bi", "bm", "bn", "bo", "br", "bs", "ca", "ce", "ch", "ckb", "cs", "cu", "cv", "cy",
+        "da", "de", "dv", "dz", "ee", "el", "en", "eo", "es", "et", "eu", "fa", "ff", "fi", "fil",
+        "fo", "fr", "fy", "ga", "gd", "gl", "gn", "gu", "gv", "ha", "he", "hi", "hmn", "hr", "ht",
+        "hu", "hy", "ia", "id", "ig", "ii", "is", "it", "iu", "ja", "jv", "ka", "kg", "ki", "kj",
+        "kk", "kl", "km", "kn", "ko", "kr", "ks", "ku", "kv", "kw", "ky", "la", "lb", "lg", "li",
+        "ln", "lo", "lt", "lu", "lv", "mg", "mh", "mi", "mk", "ml", "mn", "mr", "ms", "mt", "my",
+        "na", "nb", "nd", "ne", "nl", "nn", "no", "nr", "nv", "ny", "oc", "oj", "om", "or", "os",
+        "pa", "pi", "pl", "ps", "pt", "qu", "rm", "rn", "ro", "ru", "rw", "sa", "sc", "sd", "se",
+        "sg", "si", "sk", "sl", "sm", "sn", "so", "sq", "sr", "ss", "st", "su", "sv", "sw", "ta",
+        "te", "tg", "th", "ti", "tk", "tl", "tn", "to", "tr", "ts", "tt", "tw", "ty", "ug", "uk",
+        "ur", "uz", "ve", "vi", "vo", "wa", "wo", "xh", "yi", "yo", "za", "zh", "zu", "und",
+    ];
+    if !primaries.contains(&primary) {
+        return false;
+    }
+    parts.all(|sub| !sub.is_empty() && sub.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
 fn merge_available_claims(presets: &mut [Preset], registry_dcql: &Value) {
@@ -458,6 +541,37 @@ mod tests {
     use super::*;
 
     #[test]
+    #[test]
+    fn the_catalog_id_derivation_skips_language_tags() {
+        // Issue #98: a registry DCQL claim descending into a JSON-LD
+        // language map carries no id — the derivation names the CLAIM,
+        // not the BCP-47 tag, at the catalog seam (every consumer gets
+        // an id; the JS's render-time fallback never fires).
+        let dcql = serde_json::json!({
+            "credentials": [{
+                "id": "diploma", "format": "dc+sd-jwt",
+                "claims": [
+                    {"path": ["credentialSubject", "givenName", "und"]},
+                    {"path": ["credentialSubject", "hasClaim", "title", "nl"]},
+                    {"path": ["credentialSubject", "hasClaim", "awardedBy",
+                               "awardingBody", "legalName", "en"]},
+                    // An explicit id is untouched.
+                    {"id": "birth", "path": ["credentialSubject", "dateOfBirth"]},
+                    // A two-segment path's last segment IS the claim name
+                    // ("id" is Indonesian in ISO 639-1) — never stripped.
+                    {"path": ["credentialSubject", "id"]},
+                ],
+            }],
+        });
+        let out = ensure_claim_ids(dcql);
+        let claims = out["credentials"][0]["claims"].as_array().unwrap();
+        assert_eq!(claims[0]["id"], "givenName");
+        assert_eq!(claims[1]["id"], "title");
+        assert_eq!(claims[2]["id"], "legalName");
+        assert_eq!(claims[3]["id"], "birth");
+        assert_eq!(claims[4]["id"], "id");
+    }
+
     fn the_error_page_carries_the_refusal_reason() {
         // Issue #74: a refused start's own sentence ("only a configured
         // zkp_req preset is supported" for the stale-bounds case) must
