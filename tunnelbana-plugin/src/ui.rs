@@ -571,6 +571,7 @@ mod tests {
         assert_eq!(claims[4]["id"], "id");
     }
 
+    #[test]
     fn the_error_page_carries_the_refusal_reason() {
         // Issue #74: a refused start's own sentence ("only a configured
         // zkp_req preset is supported" for the stale-bounds case) must
