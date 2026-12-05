@@ -113,6 +113,27 @@ async fn main() -> std::io::Result<()> {
         };
     let bind = std::env::var("TUNNELBANA_BIND").unwrap_or_else(|_| "127.0.0.1:9001".to_string());
     tracing::info!(%bind, base_url = %cfg.base_url, "starting siros-verifier-service");
+    // SIGHUP: the credential hot-reload (issue #111). A registrar such as
+    // wrpac.siros.org reissues the WRPAC/WRPRC/verifier_info whenever a
+    // client spec changes and revokes the old files; the running verifier
+    // picks the new set up on SIGHUP — keeping the previous set live when
+    // the new files fail validation (never a half-loaded set).
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sighup = signal(SignalKind::hangup()).expect("installing the SIGHUP handler");
+        actix_web::rt::spawn(async move {
+            while sighup.recv().await.is_some() {
+                match siros_verifier_service::credentials::global::reload() {
+                    Ok(()) => {
+                        tracing::info!("credential set reloaded (the WRPAC/WRPRC/verifier_info)")
+                    }
+                    Err(e) => tracing::error!(
+                        "credential reload refused — keeping the previous set: {e:#}"
+                    ),
+                }
+            }
+        });
+    }
     HttpServer::new(move || {
         let mut app = App::new()
             .app_data(proxy.clone())
@@ -534,6 +555,13 @@ async fn build_openid4vp_backend(
     // those config paths at the intermediary's own credentials. The WRPRC
     // is loaded once and validated at startup (fail-fast on a malformed
     // file); the arm re-validates freshness per-request.
+    // The hot-reloadable credential set's paths (issue #111): the SIGHUP
+    // handler re-reads and re-validates through them.
+    if let Ok(paths) =
+        siros_verifier_service::credentials::CredentialPaths::from_config(config_path, &deployment)
+    {
+        siros_verifier_service::credentials::global::set_paths(paths);
+    }
     let wrprc = match &deployment.wrprc_path {
         Some(path) => {
             let path = resolve_sibling(config_path, path);
