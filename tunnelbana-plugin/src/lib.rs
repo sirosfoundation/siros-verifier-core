@@ -315,6 +315,10 @@ pub struct VpBackendConfig {
     /// for a non-intermediary deployment.
     #[serde(default)]
     pub wrprc: Option<String>,
+    /// The deployment's transaction-data entries (TS12): base64url JSON
+    /// objects the request serves and the KB must bind. Empty by default.
+    #[serde(default)]
+    pub transaction_data: Vec<String>,
     /// The 472-2 §6.3.2.2 registrar dataset (the B.2 members), the
     /// `registrar_dataset` element. Absent for a non-intermediary deployment.
     #[serde(default)]
@@ -1658,6 +1662,7 @@ impl VpBackend {
             request_ttl_secs: mode.cfg.request_ttl_secs,
             request_uri_method: default_request_uri_method(),
             auth_class_ref: mode.cfg.auth_class_ref.clone(),
+            transaction_data: Vec::new(),
             processing_lease_secs: default_processing_lease(),
             processing_deadline_secs: default_processing_deadline(),
             max_concurrent_verifications: default_max_concurrent_verifications(),
@@ -3027,6 +3032,9 @@ impl Backend for VpBackend {
             // pre-EAAP shape).
             verifier_info: self.cfg.verifier_info.clone(),
             wrprc: self.cfg.wrprc.clone(),
+            // TS12: the deployment's transaction-data entries ride the
+            // armed request (config-provided; empty by default).
+            transaction_data: self.cfg.transaction_data.clone(),
         };
         let dc_api = request.requester.as_deref() == Some(ui::DC_API_REQUESTER);
         let (jar, session) = if dc_api {
