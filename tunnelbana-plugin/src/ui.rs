@@ -541,7 +541,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[test]
     fn the_catalog_id_derivation_skips_language_tags() {
         // Issue #98: a registry DCQL claim descending into a JSON-LD
         // language map carries no id — the derivation names the CLAIM,
