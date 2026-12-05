@@ -105,6 +105,7 @@ pub fn go() -> &'static GoFixture {
                 enc_key,
                 response_mode: "direct_post.jwt".into(),
                 dc_api_origin: None,
+                transaction_data: Vec::new(),
             },
             resolver: StaticKey(
                 serde_json::from_value(vc_value()["issuer_public_jwk"].clone()).unwrap(),
