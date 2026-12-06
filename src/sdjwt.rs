@@ -1013,15 +1013,38 @@ pub fn verify(
                     .iter()
                     .filter_map(|v| v.as_str().map(str::to_owned))
                     .collect();
-                if !presented_hashes.iter().all(|h| expected_hashes.contains(h)) {
+                // The KB must bind ALL the served entries — a subset
+                // leaves a transaction the wallet did not show the user.
+                let mut expected_sorted = expected_hashes.clone();
+                expected_sorted.sort();
+                let mut presented_sorted = presented_hashes.clone();
+                presented_sorted.sort();
+                if expected_sorted != presented_sorted {
                     return Err(integrity(
-                        "the KB-JWT's transaction_data_hashes do not match the served transaction data",
+                        "the KB-JWT's transaction_data_hashes do not match the served transaction data — every served entry must be bound",
                     ));
                 }
             } else if kbc.get("transaction_data_hashes").is_some() {
                 return Err(policy(
                     "the KB-JWT carries transaction_data_hashes but the request served no transaction data",
                 ));
+            }
+            // The TS12 §3.6 REQUIRED KB claims when transaction data is
+            // bound: jti (the KB's own id), response_mode, amr. A KB
+            // missing them is not the TS12 shape — a non-TS12 KB passing
+            // the transaction check would bind the transaction while
+            // claiming a pre-TS12 shape.
+            if !transaction_data.is_empty() {
+                for claim in ["jti", "response_mode", "amr"] {
+                    if kbc.get(claim).is_none() {
+                        return Err(policy(format!(
+                            "the KB-JWT of a transaction-bound presentation must carry {claim} (TS12 §3.6)"
+                        )));
+                    }
+                }
+                if !kbc.get("jti").map(|v| v.is_string()).unwrap_or(false) {
+                    return Err(policy("the KB-JWT's jti must be a string (TS12 §3.6)"));
+                }
             }
         }
     }
