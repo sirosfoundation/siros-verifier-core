@@ -485,6 +485,32 @@ fn create_request_with_response_mode(
     let mut enc_pub = enc_key.to_public_jwk();
     enc_pub.alg = Some("ECDH-ES".into());
 
+    // TS12 §4.2: each entry carries its own hashes_alg member — the
+    // entry is the self-describing unit on the wire. The deployment's
+    // armed entries are base64url strings; the alg member is injected
+    // into each entry's decoded object, and the re-encoded string is
+    // what the wallet receives and hashes.
+    let served_transaction_data: Vec<String> = if cfg.transaction_data.is_empty() {
+        Vec::new()
+    } else {
+        use base64::Engine as _;
+        let mut served = Vec::with_capacity(cfg.transaction_data.len());
+        for entry in &cfg.transaction_data {
+            let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(entry)
+                .map_err(|e| malformed(format!("a transaction_data entry does not decode: {e}")))?;
+            let mut object: serde_json::Value = serde_json::from_slice(&decoded)
+                .map_err(|e| malformed(format!("a transaction_data entry is not JSON: {e}")))?;
+            object["transaction_data_hashes_alg"] = json!(["sha-256"]);
+            let re_encoded = serde_json::to_vec(&object).map_err(|e| {
+                malformed(format!(
+                    "a transaction_data entry cannot be re-encoded: {e}"
+                ))
+            })?;
+            served.push(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(re_encoded));
+        }
+        served
+    };
     let session = Session {
         client_id: client_id.clone(),
         nonce: cfg.caller_nonce.clone().unwrap_or_else(random_token),
@@ -497,7 +523,7 @@ fn create_request_with_response_mode(
         dc_api_origin: dc_api_origin.map(str::to_owned),
         // TS12: the served entries — verification re-checks the wallet's
         // transaction_data_hashes against exactly these.
-        transaction_data: cfg.transaction_data.clone(),
+        transaction_data: served_transaction_data.clone(),
     };
 
     let mdoc_requested = cfg
@@ -583,9 +609,8 @@ fn create_request_with_response_mode(
     // original base64url string into its KB's transaction_data_hashes.
     // The alg the verifier will accept at verification is named
     // alongside (sha-256 — the only alg this verifier verifies).
-    if !cfg.transaction_data.is_empty() {
-        payload["transaction_data"] = json!(cfg.transaction_data);
-        payload["transaction_data_hashes_alg"] = json!(["sha-256"]);
+    if !served_transaction_data.is_empty() {
+        payload["transaction_data"] = json!(served_transaction_data.clone());
     }
     // The 472-2 EAAP profile's registrar surface (RO-01): when the
     // deployment configures a registrar dataset and/or a WRPRC, the

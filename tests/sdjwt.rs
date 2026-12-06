@@ -977,7 +977,11 @@ mod ts12_transaction_data {
             "iat": NOW, "sd_hash": sd_hash,
         });
         if let Some(h) = td_hashes {
+            // TS12 §3.6: the transaction-bound KB's REQUIRED members.
             claims["transaction_data_hashes"] = json!(h);
+            claims["jti"] = json!("kb-jti");
+            claims["response_mode"] = json!("direct_post.jwt");
+            claims["amr"] = json!(["hand_minted"]);
         }
         let mut header = JoseHeader::new("ES256");
         header.typ = Some("kb+jwt".to_owned());
