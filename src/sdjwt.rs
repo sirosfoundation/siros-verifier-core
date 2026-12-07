@@ -342,6 +342,9 @@ pub enum HolderBinding<'a> {
         nonce: &'a str,
         max_age_secs: i64,
         transaction_data: &'a [String],
+        /// The response_mode the request announced (TS12 §3.6): the KB's
+        /// `response_mode` claim must echo it exactly.
+        expected_response_mode: &'a str,
     },
     /// No key binding expected. A KB-JWT in the input is an error.
     NotRequired,
@@ -386,6 +389,26 @@ pub struct CryptoVerified {
     pub holder_key: Option<Jwk>,
     pub status: Option<StatusRef>,
     pub exp: Option<i64>,
+    /// The KB-JWT's transaction-binding evidence (TS12 §3.6), present
+    /// when the presentation bound transaction data: the verified jti,
+    /// response_mode, and amr — the PSD2 traceability evidence the
+    /// relying party must see (V4).
+    pub transaction_binding: Option<TransactionBinding>,
+}
+
+/// The verified TS12 §3.6 KB evidence — what the wallet's KB asserted
+/// about the transaction it showed the user.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TransactionBinding {
+    /// The KB's own jti (§3.6 REQUIRED): the transaction
+    /// confirmation's identifier, fresh per presentation.
+    pub jti: String,
+    /// The response_mode the KB claims (§3.6 REQUIRED): matches the
+    /// request's mode.
+    pub response_mode: String,
+    /// The amr the KB claims (§3.6 REQUIRED): the wallet's
+    /// authentication methods — PSD2's "how the user confirmed".
+    pub amr: Vec<String>,
 }
 
 struct Disclosure {
@@ -947,6 +970,10 @@ pub fn verify(
             Some(jwk)
         }
     };
+    // The TS12 §3.6 evidence the KB check captures (V1+V4): the jti,
+    // response_mode, and amr the wallet asserted — None when no
+    // transaction data was bound.
+    let mut transaction_binding: Option<TransactionBinding> = None;
     match (&p.holder_binding, kb) {
         (HolderBinding::NotRequired, None) => {}
         (HolderBinding::NotRequired, Some(_)) => return Err(policy("unexpected key-binding JWT")),
@@ -957,6 +984,7 @@ pub fn verify(
                 nonce,
                 max_age_secs,
                 transaction_data,
+                expected_response_mode,
             },
             Some(kb),
         ) => {
@@ -1033,18 +1061,106 @@ pub fn verify(
             // bound: jti (the KB's own id), response_mode, amr. A KB
             // missing them is not the TS12 shape — a non-TS12 KB passing
             // the transaction check would bind the transaction while
-            // claiming a pre-TS12 shape.
+            // claiming a pre-TS12 shape. Each claim's own check refuses
+            // the missing member (a missing claim fails the string/shape
+            // check that follows), so there is no separate presence loop.
             if !transaction_data.is_empty() {
-                for claim in ["jti", "response_mode", "amr"] {
-                    if kbc.get(claim).is_none() {
-                        return Err(policy(format!(
-                            "the KB-JWT of a transaction-bound presentation must carry {claim} (TS12 §3.6)"
-                        )));
-                    }
-                }
-                if !kbc.get("jti").map(|v| v.is_string()).unwrap_or(false) {
+                // V1 (the ITP alignment): jti fresh and random — a string;
+                // response_mode a string; amr at least two categories (the
+                // wallet's possession+knowledge/inherence split PSD2 asks).
+                let jti_value = kbc.get("jti").cloned().unwrap_or(Value::Null);
+                if !jti_value.is_string() {
                     return Err(policy("the KB-JWT's jti must be a string (TS12 §3.6)"));
                 }
+                if !kbc
+                    .get("response_mode")
+                    .map(|v| v.is_string())
+                    .unwrap_or(false)
+                {
+                    return Err(policy(
+                        "the KB-JWT's response_mode must be a string (TS12 §3.6)",
+                    ));
+                }
+                // §3.6: the KB's response_mode must ECHO the request's —
+                // a wallet claiming a different mode saw a different
+                // session than the one being answered.
+                let response_mode = kbc.get("response_mode").and_then(Value::as_str);
+                if response_mode != Some(expected_response_mode) {
+                    return Err(policy(
+                        "the KB-JWT's response_mode must match the request's (TS12 §3.6)",
+                    ));
+                }
+                // OpenID4VP B.3.3.1: the request named sha-256, so the
+                // KB's transaction_data_hashes_alg is REQUIRED and MUST be
+                // one of the request's values.
+                let alg = kbc.get("transaction_data_hashes_alg");
+                let alg_ok = match alg {
+                    Some(Value::String(s)) => s == "sha-256",
+                    Some(Value::Array(a)) => a.iter().any(|v| v.as_str() == Some("sha-256")),
+                    _ => false,
+                };
+                if !alg_ok {
+                    return Err(policy(
+                        "the KB-JWT's transaction_data_hashes_alg must name sha-256 — the algorithm the request offered (OpenID4VP B.3.3.1)",
+                    ));
+                }
+                let amr_value = kbc.get("amr").cloned().unwrap_or(Value::Null);
+                // The amr is the ARF shape: an array of single-key
+                // objects naming the authentication category —
+                // possession, knowledge or inherence. The factors must
+                // span at least two DISTINCT categories: two
+                // knowledge factors are one factor (the PSD2
+                // two-element authentication requirement).
+                let amr_list: Vec<String> = match &amr_value {
+                    Value::Array(arr) => {
+                        let mut categories = Vec::with_capacity(arr.len());
+                        for factor in arr {
+                            let Some(map) = factor.as_object() else {
+                                return Err(policy(
+                                    "the KB-JWT's amr entries must be single-category objects (TS12 §3.6)",
+                                ));
+                            };
+                            if map.len() != 1 {
+                                return Err(policy(
+                                    "each amr entry must name exactly one authentication category (TS12 §3.6)",
+                                ));
+                            }
+                            let category = map.keys().next().cloned().unwrap_or_default();
+                            if !matches!(
+                                category.as_str(),
+                                "possession" | "knowledge" | "inherence"
+                            ) {
+                                return Err(policy(format!(
+                                    "unknown amr category {category:?} (TS12 §3.6: possession, knowledge or inherence)"
+                                )));
+                            }
+                            categories.push(category);
+                        }
+                        categories
+                    }
+                    _ => {
+                        return Err(policy("the KB-JWT's amr must be an array (TS12 §3.6)"));
+                    }
+                };
+                let distinct = amr_list
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len();
+                if amr_list.is_empty() || distinct < 2 {
+                    return Err(policy(
+                        "the KB-JWT's amr must span at least two authentication categories (TS12 §3.6, the PSD2 two-factor requirement)",
+                    ));
+                }
+                // Capture the verified evidence (V4): the RP's PSD2 traceability.
+                transaction_binding = Some(TransactionBinding {
+                    jti: jti_value.as_str().unwrap_or_default().to_owned(),
+                    response_mode: kbc
+                        .get("response_mode")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    amr: amr_list,
+                });
             }
         }
     }
@@ -1102,6 +1218,7 @@ pub fn verify(
         holder_key: cnf_jwk,
         status,
         exp: exp_out,
+        transaction_binding,
         claims,
     })
 }

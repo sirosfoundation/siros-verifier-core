@@ -56,6 +56,7 @@ fn vc_issued_sd_jwt_vc_verifies() {
             nonce,
             max_age_secs: 300,
             transaction_data: &[],
+            expected_response_mode: "direct_post.jwt",
         },
     );
     let r = verify(v["presentation"].as_str().unwrap(), &StaticKey(issuer), &p)
@@ -82,6 +83,7 @@ fn vc_issued_sd_jwt_vc_verifies() {
                 nonce: n,
                 max_age_secs: 300,
                 transaction_data: &[],
+                expected_response_mode: "direct_post.jwt",
             },
         );
         assert!(verify(

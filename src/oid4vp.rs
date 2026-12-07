@@ -272,6 +272,18 @@ impl VerifiedCredential {
                 }),
         }
     }
+
+    /// The verified TS12 §3.6 transaction-binding evidence (V4): the KB's
+    /// jti (the PSD2 Authentication Code), response_mode, and the amr
+    /// categories the wallet applied — present exactly when the
+    /// presentation bound transaction data. This is the PSD2 traceability
+    /// record the relying party must receive with the claims.
+    pub fn transaction_binding(&self) -> Option<&crate::sdjwt::TransactionBinding> {
+        match self {
+            Self::SdJwt(verified) => verified.transaction_binding.as_ref(),
+            Self::Mdoc(_) => None,
+        }
+    }
 }
 
 fn cbor_to_json(value: &ciborium::Value) -> Result<Value> {
@@ -494,6 +506,21 @@ fn create_request_with_response_mode(
         Vec::new()
     } else {
         use base64::Engine as _;
+        // The DCQL query's credential ids — OpenID4VP §5.1: each entry's
+        // credential_ids must reference a credential the query actually
+        // asks for. Arming a mismatched entry would produce a request
+        // every conformant wallet must refuse (§8.5
+        // `invalid_transaction_data`); the misconfiguration must surface
+        // at arm, before the user scans the QR code.
+        let query_ids: std::collections::BTreeSet<String> = cfg
+            .dcql_query
+            .get("credentials")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c.get("id").and_then(Value::as_str))
+            .map(str::to_owned)
+            .collect();
         let mut served = Vec::with_capacity(cfg.transaction_data.len());
         for entry in &cfg.transaction_data {
             let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -501,6 +528,58 @@ fn create_request_with_response_mode(
                 .map_err(|e| malformed(format!("a transaction_data entry does not decode: {e}")))?;
             let mut object: serde_json::Value = serde_json::from_slice(&decoded)
                 .map_err(|e| malformed(format!("a transaction_data entry is not JSON: {e}")))?;
+            // TS12 §4.2: every member of the entry is REQUIRED. A decoded
+            // non-object (a JSON string or array) carries no `type`, so
+            // the member checks below refuse every wrong shape — the
+            // entry is the self-describing unit on the wire.
+            if !object.get("type").map(|v| v.is_string()).unwrap_or(false) {
+                return Err(malformed(
+                    "a transaction_data entry's type must be a string (TS12 §4.2)",
+                ));
+            }
+            // §4.2 + OpenID4VP §5.1: credential_ids is a non-empty array
+            // whose strings match the DCQL query's credential ids.
+            let entry_ids = object.get("credential_ids").and_then(Value::as_array);
+            let ids: Vec<String> = entry_ids
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if ids.is_empty() {
+                return Err(malformed(
+                    "a transaction_data entry's credential_ids must be a non-empty array (TS12 §4.2)",
+                ));
+            }
+            for id in &ids {
+                if !query_ids.contains(id) {
+                    return Err(malformed(format!(
+                        "a transaction_data entry's credential_ids reference {id:?} — no such id in the DCQL query (OpenID4VP §5.1)"
+                    )));
+                }
+            }
+            // The alg is validated BEFORE injection: removing the member
+            // must refuse the arm, not be silently healed.
+            let alg_ok = object
+                .get("transaction_data_hashes_alg")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().any(|v| v == &json!("sha-256")))
+                .unwrap_or(false);
+            if !alg_ok {
+                return Err(malformed(
+                    "a transaction_data entry's transaction_data_hashes_alg must name sha-256 (TS12 §4.2)",
+                ));
+            }
+            if object
+                .get("payload")
+                .map(|v| !v.is_object())
+                .unwrap_or(true)
+            {
+                return Err(malformed(
+                    "a transaction_data entry's payload must be a JSON object (TS12 §4.2)",
+                ));
+            }
             object["transaction_data_hashes_alg"] = json!(["sha-256"]);
             let re_encoded = serde_json::to_vec(&object).map_err(|e| {
                 malformed(format!(
@@ -1229,6 +1308,7 @@ pub fn process_opened_response(
             nonce: &session.nonce,
             max_age_secs: 300,
             transaction_data: &session.transaction_data,
+            expected_response_mode: &session.response_mode,
         },
     );
     let mut out = Vec::new();

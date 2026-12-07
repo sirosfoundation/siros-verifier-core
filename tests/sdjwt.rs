@@ -53,6 +53,7 @@ fn params(aud: &'static str, nonce: &'static str) -> VerifyParams<'static> {
         NOW,
         HolderBinding::Required {
             transaction_data: &[],
+            expected_response_mode: "direct_post.jwt",
             aud,
             nonce,
             max_age_secs: 300,
@@ -977,11 +978,17 @@ mod ts12_transaction_data {
             "iat": NOW, "sd_hash": sd_hash,
         });
         if let Some(h) = td_hashes {
-            // TS12 §3.6: the transaction-bound KB's REQUIRED members.
+            // TS12 §3.6: the transaction-bound KB's REQUIRED members, in the
+            // ARF amr shape (single-category objects) — and the
+            // B.3.3.1 alg claim, required once the request named one.
             claims["transaction_data_hashes"] = json!(h);
+            claims["transaction_data_hashes_alg"] = json!("sha-256");
             claims["jti"] = json!("kb-jti");
             claims["response_mode"] = json!("direct_post.jwt");
-            claims["amr"] = json!(["hand_minted"]);
+            claims["amr"] = json!([
+                { "knowledge": "pin_6_or_more_digits" },
+                { "possession": "device" }
+            ]);
         }
         let mut header = JoseHeader::new("ES256");
         header.typ = Some("kb+jwt".to_owned());
@@ -1012,6 +1019,7 @@ mod ts12_transaction_data {
                 nonce: "nonce-value",
                 max_age_secs: 300,
                 transaction_data: leaked,
+                expected_response_mode: "direct_post.jwt",
             },
         )
     }
