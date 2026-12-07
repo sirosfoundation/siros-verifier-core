@@ -338,3 +338,83 @@ async fn the_router_only_serves_the_documented_paths() {
         assert!(r.status >= 400, "{p} -> {}", r.status);
     }
 }
+
+// ---- The verifier-as-AS metadata well-knowns (issue #116) --------------------
+
+/// The AS metadata serves at the RFC 8414 §3.1 path and at the
+/// OIDC-shaped `openid-configuration` alias — the same VP-shaped
+/// document: the origin issuer, the JWKS URI, the request-object
+/// signing algs, and the vp_token response modes. A wallet requiring
+/// AS metadata must be able to resolve the verifier before fetching
+/// the request object.
+#[tokio::test]
+async fn the_as_metadata_well_knowns_serve_the_vp_shaped_document() {
+    let w = world();
+    for path in [
+        ".well-known/oauth-authorization-server",
+        ".well-known/openid-configuration",
+    ] {
+        let r = w.proxy.run(get(path, None)).await;
+        assert_eq!(r.status, 200, "{path} -> {}", r.status);
+        let doc: Value = serde_json::from_slice(&r.body).unwrap();
+        assert_eq!(doc["issuer"], "https://proxy.example", "{path}");
+        assert_eq!(
+            doc["jwks_uri"],
+            "https://proxy.example/.well-known/jwks.json"
+        );
+        assert_eq!(
+            doc["request_object_signing_alg_values_supported"],
+            json!(["ES256"])
+        );
+        assert_eq!(doc["response_types_supported"], json!(["vp_token"]));
+        assert!(doc["response_modes_supported"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m == "direct_post.jwt"));
+        assert_eq!(
+            doc["token_endpoint_auth_methods_supported"],
+            json!(["none"])
+        );
+    }
+}
+
+/// The JWKS publishes the request-signing leaf as a JWK with its x5c
+/// chain — the wallet verifies the armed request's signature against
+/// exactly these.
+#[tokio::test]
+async fn the_jwks_well_known_publishes_the_request_signing_key_with_its_chain() {
+    let w = world();
+    let r = w.proxy.run(get(".well-known/jwks.json", None)).await;
+    assert_eq!(r.status, 200);
+    let jwks: Value = serde_json::from_slice(&r.body).unwrap();
+    let keys = jwks["keys"].as_array().unwrap();
+    assert_eq!(keys.len(), 1, "the current signer's leaf");
+    let key = &keys[0];
+    assert_eq!(key["kty"], "EC");
+    assert_eq!(key["use"], "sig");
+    let x5c = key["x5c"].as_array().unwrap();
+    assert!(!x5c.is_empty(), "the chain rides as x5c");
+    // The JWK's public key is the leaf certificate's — verifiable by
+    // re-deriving the JWK from the x5c leaf and comparing.
+    use base64::Engine as _;
+    let leaf_der = base64::engine::general_purpose::STANDARD
+        .decode(x5c[0].as_str().unwrap())
+        .unwrap();
+    let from_x5c = siros_verifier_core::sdjwt::jwk_from_cert_der(&leaf_der).unwrap();
+    assert_eq!(key["x"], serde_json::to_value(&from_x5c.x).unwrap());
+    assert_eq!(key["y"], serde_json::to_value(&from_x5c.y).unwrap());
+}
+
+/// Non-GET on the well-knowns is a 405, consistent with the plugin's
+/// other GET routes.
+#[tokio::test]
+async fn the_well_knowns_refuse_non_get() {
+    let w = world();
+    let mut req = get(".well-known/oauth-authorization-server", None);
+    req.method = "POST".into();
+    assert_eq!(w.proxy.run(req).await.status, 405);
+    let mut req = get(".well-known/jwks.json", None);
+    req.method = "HEAD".into();
+    assert_eq!(w.proxy.run(req).await.status, 405);
+}
