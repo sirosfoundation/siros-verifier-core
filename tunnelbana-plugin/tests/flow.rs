@@ -746,12 +746,20 @@ async fn configured_transaction_data_rides_the_armed_request() {
     let payload: Value =
         serde_json::from_slice(&jose_rs::jws::compact::verify_with_jwk(&leaf, &jar).unwrap())
             .unwrap();
+    let served = payload["transaction_data"].as_array().unwrap();
+    assert_eq!(served.len(), 1);
+    let decoded: Value =
+        serde_json::from_slice(&jose_rs::base64url::decode(served[0].as_str().unwrap()).unwrap())
+            .unwrap();
     assert_eq!(
-        payload["transaction_data"],
-        json!([entry]),
-        "the configured entry rides the armed request verbatim"
+        decoded["transaction_data_hashes_alg"],
+        json!(["sha-256"]),
+        "TS12 §4.2: the alg member rides INSIDE the entry (#114's shape)"
     );
-    assert_eq!(payload["transaction_data_hashes_alg"], json!(["sha-256"]));
+    assert!(
+        payload.get("transaction_data_hashes_alg").is_none(),
+        "no request-level alg after #114"
+    );
 }
 
 #[tokio::test]
