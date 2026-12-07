@@ -523,41 +523,46 @@ fn create_request_with_response_mode(
             .collect();
         let mut served = Vec::with_capacity(cfg.transaction_data.len());
         for entry in &cfg.transaction_data {
-            let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
-                .decode(entry)
-                .map_err(|e| malformed(format!("a transaction_data entry does not decode: {e}")))?;
-            let mut object: serde_json::Value = serde_json::from_slice(&decoded)
-                .map_err(|e| malformed(format!("a transaction_data entry is not JSON: {e}")))?;
-            // TS12 §4.2: every member of the entry is REQUIRED. A decoded
-            // non-object (a JSON string or array) carries no `type`, so
-            // the member checks below refuse every wrong shape — the
-            // entry is the self-describing unit on the wire.
-            if !object.get("type").map(|v| v.is_string()).unwrap_or(false) {
-                return Err(malformed(
-                    "a transaction_data entry's type must be a string (TS12 §4.2)",
-                ));
-            }
-            // §4.2 + OpenID4VP §5.1: credential_ids is a non-empty array
-            // whose strings match the DCQL query's credential ids.
-            let entry_ids = object.get("credential_ids").and_then(Value::as_array);
-            let ids: Vec<String> = entry_ids
+            // Classify before validating: this arm's DCQL query asks for a
+            // set of credential ids, and a backend-wide transaction_data
+            // list carries the entries of EVERY preset. An entry is
+            // served only when every credential id it names is one this
+            // query asks for — fully covered. Other presets' entries
+            // (and entries whose ids span credentials this request does
+            // not ask for) belong to their own arms and are skipped:
+            // their §4.2 validation surfaces on the arm that serves
+            // them. A malformed entry of another preset must not break
+            // this arm — but everything an arm SERVES is fully
+            // validated, so nothing unvalidated reaches a wallet.
+            let decoded = match base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(entry) {
+                Ok(decoded) => decoded,
+                Err(_) => continue, // unclassifiable: another preset's or broken — never served here
+            };
+            let mut object: serde_json::Value = match serde_json::from_slice(&decoded) {
+                Ok(object) => object,
+                Err(_) => continue, // same: unclassifiable, skipped
+            };
+            let ids: Vec<String> = object
+                .get("credential_ids")
+                .and_then(Value::as_array)
                 .map(|arr| {
                     arr.iter()
                         .filter_map(|v| v.as_str().map(str::to_owned))
                         .collect()
                 })
                 .unwrap_or_default();
-            if ids.is_empty() {
-                return Err(malformed(
-                    "a transaction_data entry's credential_ids must be a non-empty array (TS12 §4.2)",
-                ));
+            let covered = !ids.is_empty() && ids.iter().all(|id| query_ids.contains(id));
+            if !covered {
+                continue; // another arm's entry (or an unclassifiable one) — not served
             }
-            for id in &ids {
-                if !query_ids.contains(id) {
-                    return Err(malformed(format!(
-                        "a transaction_data entry's credential_ids reference {id:?} — no such id in the DCQL query (OpenID4VP §5.1)"
-                    )));
-                }
+            // TS12 §4.2: every member of a SERVED entry is REQUIRED. A
+            // decoded non-object (a JSON string or array) carries no
+            // `type`, so the member checks below refuse every wrong
+            // shape — the entry is the self-describing unit on the wire.
+            if !object.get("type").map(|v| v.is_string()).unwrap_or(false) {
+                return Err(malformed(
+                    "a transaction_data entry's type must be a string (TS12 §4.2)",
+                ));
             }
             // The alg is validated BEFORE injection: removing the member
             // must refuse the arm, not be silently healed.

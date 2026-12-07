@@ -486,7 +486,11 @@ fn an_hour_old_key_binding_refuses() {
 /// arm.
 #[test]
 /// GAP (closed): GAP(ts12 §4.2) create_request passes the deployment's entries through without decoding or validating them"]
-fn an_entry_that_is_not_the_base64url_of_json_refuses_at_arm() {
+fn an_entry_that_is_not_the_base64url_of_json_skips_at_arm() {
+    // Unparseable entries cannot be attributed to any query — they are
+    // skipped, not refused: a garbage entry of ANOTHER preset must not
+    // break this arm (its own arm's §4.2 validation never sees it
+    // because it never gets served anywhere).
     let w = world();
     for bad in [
         "%%% not base64url %%%".to_owned(),
@@ -494,11 +498,19 @@ fn an_entry_that_is_not_the_base64url_of_json_refuses_at_arm() {
         jose_rs::base64url::encode(br#""a string, not an object""#),
         jose_rs::base64url::encode(b"[1,2]"),
     ] {
-        let err = match arm(&w, vec![bad.to_owned()]) {
-            Ok(_) => panic!("an entry that is not base64url JSON must refuse the arm: {bad}"),
-            Err(e) => e,
-        };
-        assert_eq!(err.code(), "malformed", "{err}");
+        let (jar, session) =
+            arm(&w, vec![bad.clone()]).expect("an unclassifiable entry is skipped, not refused");
+        let payload = jar_payload(&jar);
+        // An empty served set omits the member entirely.
+        let served = payload.get("transaction_data").and_then(Value::as_array);
+        assert!(
+            served.map(|a| a.is_empty()).unwrap_or(true),
+            "a skipped entry serves nothing: {bad}"
+        );
+        assert!(
+            session.transaction_data.is_empty(),
+            "the session seals only what was served"
+        );
     }
 }
 
@@ -509,12 +521,10 @@ fn an_entry_missing_a_ts12_member_refuses_at_arm() {
     let w = world();
     let decoded = jose_rs::base64url::decode(&payment_entry(12.50)).unwrap();
     let full: Value = serde_json::from_slice(&decoded).unwrap();
-    for member in [
-        "type",
-        "credential_ids",
-        "transaction_data_hashes_alg",
-        "payload",
-    ] {
+    // credential_ids is the classification member: without it the entry
+    // cannot be attributed to a query and is skipped — its removal serves
+    // nothing rather than refusing.
+    for member in ["type", "transaction_data_hashes_alg", "payload"] {
         let mut broken = full.clone();
         broken.as_object_mut().unwrap().remove(member);
         let entry = jose_rs::base64url::encode(&serde_json::to_vec(&broken).unwrap());
@@ -524,6 +534,16 @@ fn an_entry_missing_a_ts12_member_refuses_at_arm() {
         };
         assert_eq!(err.code(), "malformed", "{err}");
     }
+    let mut broken = full.clone();
+    broken.as_object_mut().unwrap().remove("credential_ids");
+    let entry = jose_rs::base64url::encode(&serde_json::to_vec(&broken).unwrap());
+    let (jar, _session) = arm(&w, vec![entry]).expect("an entry without credential_ids skips");
+    let payload = jar_payload(&jar);
+    let served = payload.get("transaction_data").and_then(Value::as_array);
+    assert!(
+        served.map(|a| a.is_empty()).unwrap_or(true),
+        "the unclassifiable entry serves nothing"
+    );
 }
 
 /// An entry whose `credential_ids` do not reference the request's DCQL
@@ -533,28 +553,49 @@ fn an_entry_missing_a_ts12_member_refuses_at_arm() {
 /// verifier must not produce the mismatched request in the first place).
 #[test]
 /// GAP (closed): GAP(ts12 §4.2/OpenID4VP §5.1) credential_ids is never checked against the DCQL query"]
-fn an_entry_whose_credential_ids_do_not_match_the_query_refuses_at_arm() {
+fn the_arm_serves_only_the_entries_covered_by_its_query() {
+    // The per-arm entry partition: a backend-wide transaction_data list
+    // carries the entries of every preset; each arm serves only the
+    // entries FULLY covered by its own DCQL query. The other presets'
+    // entries are skipped — and nothing unvalidated is ever served
+    // (OpenID4VP §5.1 holds by construction on the served set).
     let w = world();
-    // Decode the entry, swap the credential id for one the query never
-    // asked for, re-encode — the mismatch must refuse the arm. (The
-    // entry is base64url on the wire; the swap happens in the decoded
-    // JSON, not in the base64 text.)
-    let decoded: Value = serde_json::from_slice(
-        &jose_rs::base64url::decode(&entry_of(
-            "urn:eudi:sca:payment:1",
-            json!({ "transaction_id": "8D8AC610-566D-4EF0-9C22-186B2A5ED793" }),
-        ))
-        .unwrap(),
-    )
-    .unwrap();
-    let mut broken = decoded;
-    broken["credential_ids"] = json!(["a_credential_the_query_never_requested"]);
-    let entry = jose_rs::base64url::encode(&serde_json::to_vec(&broken).unwrap());
-    let err = match arm(&w, vec![entry]) {
-        Ok(_) => panic!("an entry over an unrequested credential must refuse the arm"),
-        Err(e) => e,
+    let other_preset_entry = {
+        let decoded: Value = serde_json::from_slice(
+            &jose_rs::base64url::decode(&entry_of(
+                "urn:eudi:sca:payment:1",
+                json!({ "transaction_id": "8D8AC610-566D-4EF0-9C22-186B2A5ED793" }),
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut other = decoded;
+        other["credential_ids"] = json!(["a_credential_the_query_never_requested"]);
+        jose_rs::base64url::encode(&serde_json::to_vec(&other).unwrap())
     };
-    assert_eq!(err.code(), "malformed", "{err}");
+    let own = payment_entry(12.50);
+    // The own-preset entry is served; the other preset's entry is skipped.
+    let (jar, session) = arm(&w, vec![own.clone(), other_preset_entry.clone()])
+        .expect("an arm with a foreign entry must not refuse");
+    let payload = jar_payload(&jar);
+    let served = payload["transaction_data"].as_array().unwrap();
+    assert_eq!(served.len(), 1, "only the covered entry is served");
+    assert_eq!(
+        session.transaction_data.len(),
+        1,
+        "the session seals only the served entry"
+    );
+    // The served entry carries the injected per-entry alg (the §4.2 shape).
+    let decoded: Value =
+        serde_json::from_slice(&jose_rs::base64url::decode(served[0].as_str().unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(decoded["transaction_data_hashes_alg"], json!(["sha-256"]));
+    // And an arm with ONLY a foreign entry serves nothing at all.
+    let (jar, session) = arm(&w, vec![other_preset_entry]).expect("the arm is not refused");
+    let payload = jar_payload(&jar);
+    let served = payload.get("transaction_data").and_then(Value::as_array);
+    assert!(served.map(|a| a.is_empty()).unwrap_or(true));
+    assert!(session.transaction_data.is_empty());
 }
 
 // ---- The KB's TS12 claims (§3.6): the gaps -------------------------------------
