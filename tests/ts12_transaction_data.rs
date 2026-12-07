@@ -332,19 +332,29 @@ fn the_signed_request_carries_the_transaction_data_and_the_hash_alg() {
     ];
     let (jar, session) = arm(&w, entries.clone()).unwrap();
     let payload = jar_payload(&jar);
-    assert_eq!(
-        payload["transaction_data"],
-        json!(entries),
-        "the entries ride the request exactly as configured"
+    // TS12 §4.2 (#114's fix): each entry carries hashes_alg INSIDE — no
+    // request-level member. The served entries are the re-encoded ones.
+    let served = payload["transaction_data"].as_array().unwrap().clone();
+    assert_eq!(served.len(), entries.len(), "every armed entry is served");
+    for entry in &served {
+        let decoded: Value = serde_json::from_slice(&{
+            let bytes = jose_rs::base64url::decode(entry.as_str().unwrap()).unwrap();
+            bytes
+        })
+        .unwrap();
+        assert_eq!(
+            decoded["transaction_data_hashes_alg"],
+            json!(["sha-256"]),
+            "TS12 §4.2: the alg member rides INSIDE each entry"
+        );
+    }
+    assert!(
+        payload.get("transaction_data_hashes_alg").is_none(),
+        "no request-level alg after #114"
     );
     assert_eq!(
-        payload["transaction_data_hashes_alg"],
-        json!(["sha-256"]),
-        "sha-256 is the interop hash algorithm (OpenID4VP B.3.3.1)"
-    );
-    assert_eq!(
-        session.transaction_data, entries,
-        "the session seals the served entries for verification"
+        session.transaction_data, served,
+        "the session seals the SERVED (re-encoded) entries for verification"
     );
 }
 

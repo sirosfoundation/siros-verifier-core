@@ -30,7 +30,7 @@ M = [
  ("sd", 'if iat > p.now + p.leeway_secs || iat < p.now - max_age_secs - p.leeway_secs {', 'if false {', "KB iat window"),
  ("sd", 'if kb_header.typ.as_deref() != Some("kb+jwt") {', 'if false {', "KB typ"),
  ("sd", 'if !transaction_data.is_empty() {', 'if false {', "KB transaction binding served"),
- ("sd", 'if !presented_hashes.iter().all(|h| expected_hashes.contains(h)) {', 'if false {', "KB transaction hash match"),
+ ("sd", 'if expected_sorted != presented_sorted {', 'if false {', "KB transaction hash match"),
  ("sd", '} else if kbc.get("transaction_data_hashes").is_some() {', '} else if false {', "KB unsolicited transaction hashes"),
  ("sd", 'if m.len() != 1 {', 'if false {', "array digest object extra members"),
  ("vp", 'if now >= session.expires_at {', 'if false {', "session expiry", "all"),
