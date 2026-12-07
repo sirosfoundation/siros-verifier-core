@@ -36,8 +36,10 @@
 //! | 8 | only requested claims are disclosed | the flow below (an undisclosed claim stays hidden) |
 //! | 9 | the credential type matches, and the credential IDs match the transaction data | the vct match in the flow; the credential_ids arm check is the §4.2 gap below |
 //!
-//! Tests marked `#[ignore]` name TS12 requirements the verifier does not yet
-//! implement: each one documents the gap it will close.
+//! The former `#[ignore]` gap tests now run with the implementation: the
+//! §4.2 entry validation at arm, the §3.6 KB claims (jti, response_mode,
+//! amr, transaction_data_hashes_alg), and the V4 evidence surface in the
+//! result.
 
 use base64::Engine;
 use jose_rs::algorithm::{JweAlgorithm, JweEncryption};
@@ -397,6 +399,16 @@ fn the_wallets_transaction_data_hashes_bind_the_served_entries() {
         claims.get("scheme").is_none(),
         "the undisclosed claim stays hidden (VP-04 assertion 8)"
     );
+    // V4: the verified §3.6 evidence reaches the public API — the PSD2
+    // traceability record (jti, response_mode, amr) the relying party
+    // receives alongside the claims.
+    let binding = res[0]
+        .verified
+        .transaction_binding()
+        .expect("the verified transaction binding reaches the result");
+    assert_eq!(binding.jti, "deeec2b0-3bea-4477-bd5d-e3462a709481");
+    assert_eq!(binding.response_mode, "direct_post.jwt");
+    assert_eq!(binding.amr, vec!["knowledge", "inherence"]);
 }
 
 /// A wallet that skipped the transaction cannot sign: when the request
@@ -473,7 +485,7 @@ fn an_hour_old_key_binding_refuses() {
 /// An entry that is not the base64url encoding of a JSON object refuses at
 /// arm.
 #[test]
-#[ignore = "GAP(ts12 §4.2): create_request passes the deployment's entries through without decoding or validating them"]
+/// GAP (closed): GAP(ts12 §4.2) create_request passes the deployment's entries through without decoding or validating them"]
 fn an_entry_that_is_not_the_base64url_of_json_refuses_at_arm() {
     let w = world();
     for bad in [
@@ -492,7 +504,7 @@ fn an_entry_that_is_not_the_base64url_of_json_refuses_at_arm() {
 
 /// An entry missing one of the four REQUIRED §4.2 members refuses at arm.
 #[test]
-#[ignore = "GAP(ts12 §4.2): the REQUIRED members type/credential_ids/transaction_data_hashes_alg/payload are never checked"]
+/// GAP (closed): GAP(ts12 §4.2) the REQUIRED members type/credential_ids/transaction_data_hashes_alg/payload are never checked"]
 fn an_entry_missing_a_ts12_member_refuses_at_arm() {
     let w = world();
     let decoded = jose_rs::base64url::decode(&payment_entry(12.50)).unwrap();
@@ -520,14 +532,24 @@ fn an_entry_missing_a_ts12_member_refuses_at_arm() {
 /// credential IDs against the transaction data on the response side — the
 /// verifier must not produce the mismatched request in the first place).
 #[test]
-#[ignore = "GAP(ts12 §4.2/OpenID4VP §5.1): credential_ids is never checked against the DCQL query"]
+/// GAP (closed): GAP(ts12 §4.2/OpenID4VP §5.1) credential_ids is never checked against the DCQL query"]
 fn an_entry_whose_credential_ids_do_not_match_the_query_refuses_at_arm() {
     let w = world();
-    let entry = entry_of(
-        "urn:eudi:sca:payment:1",
-        json!({ "transaction_id": "8D8AC610-566D-4EF0-9C22-186B2A5ED793" }),
+    // Decode the entry, swap the credential id for one the query never
+    // asked for, re-encode — the mismatch must refuse the arm. (The
+    // entry is base64url on the wire; the swap happens in the decoded
+    // JSON, not in the base64 text.)
+    let decoded: Value = serde_json::from_slice(
+        &jose_rs::base64url::decode(&entry_of(
+            "urn:eudi:sca:payment:1",
+            json!({ "transaction_id": "8D8AC610-566D-4EF0-9C22-186B2A5ED793" }),
+        ))
+        .unwrap(),
     )
-    .replace(SCA_ID, "a_credential_the_query_never_requested");
+    .unwrap();
+    let mut broken = decoded;
+    broken["credential_ids"] = json!(["a_credential_the_query_never_requested"]);
+    let entry = jose_rs::base64url::encode(&serde_json::to_vec(&broken).unwrap());
     let err = match arm(&w, vec![entry]) {
         Ok(_) => panic!("an entry over an unrequested credential must refuse the arm"),
         Err(e) => e,
@@ -549,7 +571,7 @@ fn an_entry_whose_credential_ids_do_not_match_the_query_refuses_at_arm() {
 /// A KB without `jti` refuses (§3.6: jti is REQUIRED — the Authentication
 /// Code of the PSD2 strong customer authentication).
 #[test]
-#[ignore = "GAP(ts12 §3.6): the KB-JWT's jti is never checked"]
+/// GAP (closed): GAP(ts12 §3.6) the KB-JWT's jti is never checked"]
 fn a_kb_without_jti_refuses() {
     let w = world();
     let entries = vec![payment_entry(12.50)];
@@ -572,7 +594,7 @@ fn a_kb_without_jti_refuses() {
 /// response_mode is REQUIRED and carries the value of the request's
 /// parameter), and so does a KB omitting it.
 #[test]
-#[ignore = "GAP(ts12 §3.6): the KB-JWT's response_mode is never checked against the request's"]
+/// GAP (closed): GAP(ts12 §3.6) the KB-JWT's response_mode is never checked against the request's"]
 fn a_kb_whose_response_mode_differs_from_the_requests_refuses() {
     let w = world();
     let entries = vec![payment_entry(12.50)];
@@ -593,7 +615,7 @@ fn a_kb_whose_response_mode_differs_from_the_requests_refuses() {
 /// different objects representing authentication categories) — a
 /// single-factor confirmation is not strong customer authentication.
 #[test]
-#[ignore = "GAP(ts12 §3.6): the KB-JWT's amr is never checked for the two authentication categories"]
+/// GAP (closed): GAP(ts12 §3.6) the KB-JWT's amr is never checked for the two authentication categories"]
 fn a_kb_with_fewer_than_two_amr_categories_refuses() {
     let w = world();
     let entries = vec![payment_entry(12.50)];
@@ -619,7 +641,7 @@ fn a_kb_with_fewer_than_two_amr_categories_refuses() {
 /// one (B.3.3.1: the hash function MUST be one of the request's values; the
 /// claim is REQUIRED when the request parameter was present).
 #[test]
-#[ignore = "GAP(ts12 §3.6/OpenID4VP B.3.3.1): the KB-JWT's transaction_data_hashes_alg is never checked"]
+/// GAP (closed): GAP(ts12 §3.6/OpenID4VP B.3.3.1) the KB-JWT's transaction_data_hashes_alg is never checked"]
 fn a_kb_with_the_wrong_transaction_data_hash_algorithm_refuses() {
     let w = world();
     let entries = vec![payment_entry(12.50)];

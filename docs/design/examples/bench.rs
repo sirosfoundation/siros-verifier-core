@@ -58,6 +58,7 @@ fn main() {
             nonce: "n",
             max_age_secs: 300,
             transaction_data: &[],
+            expected_response_mode: "direct_post.jwt",
         },
     );
     time("sd-jwt vc verify (2 ES256 verifies)", 500, || {

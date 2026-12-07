@@ -19,6 +19,7 @@ fuzz_target!(|data: &[u8]| {
             nonce: &fixture.nonce,
             max_age_secs: 300,
             transaction_data: &[],
+        expected_response_mode: "direct_post.jwt",
         },
     );
     let _ = verify(presentation, &fixture.resolver, &params);

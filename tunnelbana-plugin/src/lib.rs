@@ -2470,6 +2470,27 @@ impl VpBackend {
             {
                 return Decision::failed(&code, Response::text(422, "cannot map attributes"));
             }
+            // V4 (TS12): the verified transaction-binding evidence reaches
+            // the relying party — the PSD2 traceability record. The KB's
+            // jti, response_mode, and amr are the authentication evidence
+            // the RP must see alongside the mapped claims.
+            if let oid4vp::VerifiedCredential::SdJwt(sdjwt_verified) = &p.verified {
+                if let Some(binding) = &sdjwt_verified.transaction_binding {
+                    data.attributes
+                        .entry("transaction_jti".into())
+                        .or_default()
+                        .push(binding.jti.clone());
+                    data.attributes
+                        .entry("transaction_response_mode".into())
+                        .or_default()
+                        .push(binding.response_mode.clone());
+                    let amr = binding.amr.join(" ");
+                    data.attributes
+                        .entry("transaction_amr".into())
+                        .or_default()
+                        .push(amr);
+                }
+            }
         }
         if data.subject_id.is_none() {
             return Decision::failed(
