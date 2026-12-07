@@ -702,6 +702,66 @@ async fn happy_path_delivers_mapped_attributes_once() {
     assert!(complete(&f, &state).await.is_err());
 }
 
+/// TS12 (issue #108): the deployment's configured transaction_data entries
+/// ride the armed request object — the `VpBackendConfig` → `RequestConfig`
+/// pass-through. What a payment-SCA deployment configures is exactly what
+/// the wallet sees and must bind into its key binding; the entry here is
+/// the §4.2 wire shape (the base64url of the `type`/`credential_ids`/
+/// `transaction_data_hashes_alg`/`payload` object) the TS12 suite in the
+/// core's `tests/ts12_transaction_data.rs` drives end to end.
+#[tokio::test]
+async fn configured_transaction_data_rides_the_armed_request() {
+    let entry = jose_rs::base64url::encode(
+        &serde_json::to_vec(&json!({
+            "type": "urn:eudi:sca:payment:1",
+            "credential_ids": ["pid"],
+            "transaction_data_hashes_alg": ["sha-256"],
+            "payload": {
+                "transaction_id": "8D8AC610-566D-4EF0-9C22-186B2A5ED793",
+                "payee": { "name": "Demo Shop", "id": "DE02120300000000202051" },
+                "currency": "EUR",
+                "amount": 12.50,
+            },
+        }))
+        .unwrap(),
+    );
+    let cfg = serde_json::from_value(json!({
+        "dcql": {"credentials": [{"id": "pid", "format": "dc+sd-jwt",
+                 "meta": {"vct_values": ["urn:eudi:pid:1"]},
+                 "claims": [{"path": ["given_name"]}, {"path": ["family_name"]}]}]},
+        "attribute_map": {"givenName": "/given_name", "sn": "/family_name"},
+        "subject_pointer": "/family_name",
+        "role": "pid-provider",
+        "auth_class_ref": "urn:eudi:loa:high",
+        "request_uri_method": "get",
+        "transaction_data": [entry],
+    }))
+    .unwrap();
+    let f = assemble(cfg, mock_pdp(100_000, false), pid_parts());
+    let (_state, id) = start(&f).await;
+    let jar = fetch_jar(&f, &id).await;
+    let header = jose_rs::jws::decode_header(&jar).unwrap();
+    let chain = siros_verifier_core::sdjwt::x5c_chain(&header).unwrap();
+    let leaf = siros_verifier_core::sdjwt::jwk_from_cert_der(&chain[0]).unwrap();
+    let payload: Value =
+        serde_json::from_slice(&jose_rs::jws::compact::verify_with_jwk(&leaf, &jar).unwrap())
+            .unwrap();
+    let served = payload["transaction_data"].as_array().unwrap();
+    assert_eq!(served.len(), 1);
+    let decoded: Value =
+        serde_json::from_slice(&jose_rs::base64url::decode(served[0].as_str().unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(
+        decoded["transaction_data_hashes_alg"],
+        json!(["sha-256"]),
+        "TS12 §4.2: the alg member rides INSIDE the entry (#114's shape)"
+    );
+    assert!(
+        payload.get("transaction_data_hashes_alg").is_none(),
+        "no request-level alg after #114"
+    );
+}
+
 #[tokio::test]
 async fn a_done_flow_without_the_response_code_waits_for_the_wallets_return() {
     // Issue #84, OpenID4VP §14.2: the flow's cookie alone no longer
