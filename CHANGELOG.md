@@ -11,7 +11,18 @@ unreleased work.
 
 ## Published releases
 
-### 0.3.0 — 2026-11-27
+### 0.3.1 — 2026-12-07
+
+- **Source:** tag `v0.3.1` (`b6e851a`), built from the locked dependency graph. **Signed tag, signature verified.**
+- **Verifier image:** `ghcr.io/sirosfoundation/siros-verifier-core@sha256:145366d93846da1b1cb0ac14bfe17657a9e4dc27f36eda9d79d331e512fb479b` — `image-digest.txt` and `SHA256SUMS` on the release.
+- **SBOMs:** signed source and container CycloneDX with their Sigstore bundles (`siros-verifier-core-sbom.cdx.json` / `siros-verifier-core-container-sbom.cdx.json`, both with `.bundle` attestations) on the release; Trivy scan passed in the workflow.
+- **Conformance — the twelfth consecutive one-pass:** the tag run passed the OIDF verifier plan **14/14 modules, 0 failed, 0 skipped** (variant `sd_jwt_vc / x509_hash / direct_post.jwt / request_uri_signed / plain_vp`). The certification ZIP (`conformance-report-I5JheSJLyKunp.zip`) and `verifier-summary.json` are on the release.
+- **Native artifacts:** Android AAR/POM `0.3.1` on GitHub Packages; iOS: `SirosVerifierCore.xcframework.zip` with its SPM checksum and the generated Swift bindings (`siros_verifier_core_ffi.swift`), on the release.
+- **The TS12 transaction-data line, end to end:** #110 (the implementation — the request side, the session, the KB verification), #114 (the conformance fixes from wallet-core's suite findings: exact set equality on `transaction_data_hashes`, the §3.6 REQUIRED KB claims, the per-entry `transaction_data_hashes_alg` per §4.2), #113 (the suite — 13 tests, the seven gap tests on), #115 (the V1–V4 close: §3.6 strengthened — jti/response_mode echo/ARF-shape amr spanning ≥2 distinct categories/B.3.3.1 alg; the §4.2 arm-time entry validation; the `transaction_binding` evidence API — `VerifiedCredential::transaction_binding()` plus the plugin's `transaction_jti`/`transaction_response_mode`/`transaction_amr` result attributes for PSD2 traceability).
+- **SIGHUP hot-reload (#112):** the WRPAC/WRPRC/verifier_info credential set reloads on SIGHUP without a restart (issue #111).
+- **The verifier-as-AS metadata well-knowns (#117, issue #116):** `.well-known/oauth-authorization-server` and `.well-known/openid-configuration` serve the VP-shaped AS document (RFC 8414 §3.1); `.well-known/jwks.json` publishes the request-signing JWKS (all retained generations, x5c chains). The ITP reference wallet requires the AS metadata before fetching the request object.
+- **Dependency security:** serde_json 1.0.154 → 1.0.157 (RUSTSEC-2026-0649/0650 — the untrusted-input stack overflow and the RawValue-from-Map validation skip; serde_json is the untrusted-input parser at the heart of the verifier), pin-project-lite 0.2.17 → 0.2.19 (RUSTSEC-2024-0449, the yanked release).
+- **The gdc deployment:** the image is the sirosid-dev TS12 deployment's pin target (the ITB w02 Verifier SUT test's verifier).
 
 - **Source:** tag `v0.3.0` (the security line: #85 the pre-discovery response-shape validation + the mdoc status fail-close, #86 the issuer identity bound to the x5c leaf, #87 the OpenID4VP §14.2 Response Code — the four findings of the 2026-11-23 report by Paulo Villalobos, FOAAP; advisories GHSA-vgp9-rgr2-f7cf / GHSA-f6gw-cv97-3jg5 / GHSA-px5x-4cr8-r6w8 / GHSA-577x-33vc-q976), built from the locked dependency graph. **Signed tag, signature verified** (GPG, `Good signature from "Leif Johansson <leifj@mnt.se>" [ultimate]`).
 - **Verifier image:** `ghcr.io/sirosfoundation/siros-verifier-core@sha256:f8b55c6d96f935eff314b3fa979de76657cbe13e0263b0d2561173f2dce7cc77` — running as the dedicated non-root user `siros` (UID/GID 10001); `image-digest.txt` and `SHA256SUMS` on the release. **Pull-by-digest verified** (runs as 10001:10001).
