@@ -1818,6 +1818,18 @@ impl VpBackend {
         Ok(id.to_owned())
     }
 
+    /// The bare web origin (`scheme://host`) of an absolute URL — the
+    /// issuer value of the AS metadata: RFC 8414 §3.1 serves the metadata
+    /// at the issuer's origin.
+    fn origin_of(url: &str) -> String {
+        url.split_once("://")
+            .map(|(scheme, rest)| {
+                let host = rest.split('/').next().unwrap_or(rest);
+                format!("{scheme}://{host}")
+            })
+            .unwrap_or_else(|| url.to_owned())
+    }
+
     /// Append one verified credential's claims to the result. Each pointer is
     /// resolved against this credential's own claims, and a matched value
     /// becomes an additional value of the attribute. The subject is set by the
@@ -3003,6 +3015,18 @@ impl Backend for VpBackend {
             Route::new(&format!("{}/response/{id}", self.name), "response"),
             Route::exact(format!("{}/status", self.name), "status"),
             Route::exact(format!("{}/complete", self.name), "complete"),
+            // The verifier-as-AS metadata well-knowns (RFC 8414 §3.1):
+            // wallets resolve the verifier's authorization-server
+            // metadata before fetching the request object — a 404 here
+            // makes a wallet that requires it reject the armed request
+            // at submit, before `/vp/request/<id>` is ever probed
+            // (issue #116). The `openid-configuration` alias serves
+            // the wallets that probe the OIDC-shaped path first.
+            Route::exact(".well-known/oauth-authorization-server", "as_metadata"),
+            Route::exact(".well-known/openid-configuration", "as_metadata"),
+            // The request-signing keys' JWKS: the JWK of each retained
+            // generation's leaf certificate, with its chain as `x5c`.
+            Route::exact(".well-known/jwks.json", "jwks"),
         ]
     }
 
@@ -3177,11 +3201,82 @@ impl Backend for VpBackend {
             "response" => Ok(BackendAction::Respond(self.on_wallet_response(ctx).await?)),
             "status" => self.status(ctx).await,
             "complete" => self.complete(ctx).await,
+            // The verifier-as-AS metadata (issue #116): RFC 8414 §3.1
+            // well-knowns. OpenID4VP makes the verifier its own
+            // authorization server; a wallet that requires AS metadata
+            // rejects the request at submit when these 404.
+            "as_metadata" => {
+                if ctx.request.method != "GET" {
+                    return Ok(BackendAction::Respond(Response::text(
+                        405,
+                        "method not allowed",
+                    )));
+                }
+                let origin = Self::origin_of(&self.module_base);
+                let document = serde_json::json!({
+                    "issuer": origin,
+                    "jwks_uri": format!("{origin}/.well-known/jwks.json"),
+                    // The request object's signature algorithm(s): the
+                    // verifier signs the armed request with ES256.
+                    "request_object_signing_alg_values_supported": ["ES256"],
+                    "response_types_supported": ["vp_token"],
+                    "response_modes_supported": ["direct_post", "direct_post.jwt"],
+                    // The verifier is a public client as the AS: no
+                    // client authentication takes place at all — the
+                    // wallet posts the unsolicited response directly.
+                    "token_endpoint_auth_methods_supported": ["none"],
+                });
+                Ok(BackendAction::Respond(Response::json(&document)?))
+            }
+            // The verifier's request-signing JWKS: every retained
+            // generation's leaf JWK with its x5c chain (the current
+            // signer plus the previous ones still serving in-flight
+            // flows).
+            "jwks" => {
+                if ctx.request.method != "GET" {
+                    return Ok(BackendAction::Respond(Response::text(
+                        405,
+                        "method not allowed",
+                    )));
+                }
+                let chains: Vec<&Vec<Vec<u8>>> = self
+                    .previous_signers
+                    .iter()
+                    .map(|(_, chain)| chain)
+                    .chain(std::iter::once(&self.chain_der))
+                    .collect();
+                let mut keys = Vec::new();
+                for chain in chains {
+                    let Some(leaf) = chain.first() else {
+                        continue;
+                    };
+                    let jwk = siros_verifier_core::sdjwt::jwk_from_cert_der(leaf)
+                        .map_err(|e| Error::BadRequest(e.to_string()))?;
+                    let mut value = serde_json::to_value(&jwk)
+                        .map_err(|e| Error::Config(format!("cannot serialize JWK: {e}")))?;
+                    let x5c: Vec<String> = chain
+                        .iter()
+                        .map(|der| {
+                            use base64::Engine as _;
+                            base64::engine::general_purpose::STANDARD.encode(der)
+                        })
+                        .collect();
+                    let Some(object) = value.as_object_mut() else {
+                        continue;
+                    };
+                    object.insert("x5c".into(), serde_json::json!(x5c));
+                    object.insert("use".into(), serde_json::json!("sig"));
+                    keys.push(value);
+                }
+                let jwks = serde_json::json!({ "keys": keys });
+                Ok(BackendAction::Respond(Response::json(&jwks)?))
+            }
             other => Err(Error::NoBoundEndpoint(other.into())),
         }
     }
 }
 
+// ---- registry ------------------------------------------------------------------------------
 // ---- registry ------------------------------------------------------------------------------
 
 /// Registers the `openid4vp` backend type. Construction from config needs key material and a PDP client, which the
