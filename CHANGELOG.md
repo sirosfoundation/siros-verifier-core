@@ -11,6 +11,15 @@ unreleased work.
 
 ## Published releases
 
+### 0.3.2 — 2026-12-08
+
+- **Source:** tag `v0.3.2`, built from the locked dependency graph. **Signed tag, signature verified.**
+- **Verifier image:** `ghcr.io/sirosfoundation/siros-verifier-core@sha256:653eb54add956dc75f992cb49c7b3d9bcd0165223606cd036c3c0b6130425778` — `image-digest.txt` and `SHA256SUMS` on the release.
+- **SBOMs:** signed source and container CycloneDX with their Sigstore bundles on the release.
+- **Conformance — the thirteenth consecutive one-pass:** the OIDF verifier plan **14/14 modules, 0 failed, 0 skipped** (variant `sd_jwt_vc / x509_hash / direct_post.jwt / request_uri_signed / plain_vp`). The certification ZIP (`conformance-report-qSiXGWXVe776j.zip`) and `verifier-summary.json` are on the release.
+- **Native artifacts:** Android AAR/POM `0.3.2` on GitHub Packages; iOS: `SirosVerifierCore.xcframework.zip` with its SPM checksum and the generated Swift bindings, on the release.
+- **The per-arm entry selection (#119):** the §4.2 arm-time gate now partitions the backend-wide `transaction_data` list — an arm serves only the entries FULLY covered by its own DCQL query (every credential_id ∈ the query's ids, with the full §4.2 member validation); other presets' entries and partially-covered multi-credential entries are skipped. A two-preset deployment (PID + SCA queries) arms both instead of refusing; OpenID4VP §5.1 holds by construction on the served set. Unblocks the sirosid-dev two-preset TS12 deployment (#209).
+
 ### 0.3.1 — 2026-12-07
 
 - **Source:** tag `v0.3.1` (`b6e851a`), built from the locked dependency graph. **Signed tag, signature verified.**
