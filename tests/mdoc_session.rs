@@ -4,6 +4,7 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use ciborium::Value as C;
 use p256::{PublicKey, SecretKey};
 use serde_json::Value;
+use siros_verifier_core::mdoc::EcKey;
 use siros_verifier_core::mdoc_session::*;
 
 fn vec_() -> Value {
@@ -25,7 +26,12 @@ fn session() -> ReaderSession {
     sec1.extend(hex(v["edevice"]["x"].as_str().unwrap()));
     sec1.extend(hex(v["edevice"]["y"].as_str().unwrap()));
     let pk = PublicKey::from_sec1_bytes(&sec1).unwrap();
-    ReaderSession::new(&sk, &pk, &h(&v, "session_transcript_bytes")).unwrap()
+    ReaderSession::new(
+        &sk,
+        &EcKey::P256(p256::ecdsa::VerifyingKey::from(&pk)),
+        &h(&v, "session_transcript_bytes"),
+    )
+    .unwrap()
 }
 fn map_get(v: &C, key: &str) -> C {
     let C::Map(m) = v else { panic!("not a map") };

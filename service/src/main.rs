@@ -422,8 +422,10 @@ async fn load_request_signing_pair(
             .await
             .with_context(|| "joining the request signing key read task")?
             .with_context(|| format!("reading request signing key {}", key_full.display()))?;
-    let mut jwk = jose_rs::jwk::jwk_from_pkcs8_pem(&key_pem)?;
-    jwk.alg = Some("ES256".into());
+    let jwk = jose_rs::jwk::jwk_from_pkcs8_pem(&key_pem)?;
+    // The alg follows the key's curve: a P-256 key signs ES256, a P-384
+    // key signs ES384 — the software_signer resolves the pair from the
+    // key material itself. Pinning ES256 here would mislabel a P-384 key.
     let signer = oid4vp::software_signer(&jwk)?;
     let chain_full = resolve_sibling(config_path, chain_path);
     let chain_read_path = chain_full.clone();

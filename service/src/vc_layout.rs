@@ -987,9 +987,29 @@ fn emit_oidc_frontend(
         );
         report.mapped("verifier.key_config.private_key_path -> frontend.config.signing_key_path");
     }
+    // The OP signing algorithm follows the key's curve: a P-384 signing
+    // key means ES384, not ES256. The key is re-read here to classify it
+    // — the emitted config must be truthful about what will sign.
+    let signing_algorithm = cfg
+        .verifier
+        .key_config
+        .as_ref()
+        .and_then(|k| k.private_key_path.clone())
+        .map(|path| {
+            let full = absolute(context.source_dir, &path);
+            std::fs::read_to_string(&full)
+                .ok()
+                .and_then(|pem| jose_rs::jwk::jwk_from_pkcs8_pem(&pem).ok())
+                .map(|jwk| match jwk.crv.as_deref() {
+                    Some("P-384") => "ES384",
+                    _ => "ES256",
+                })
+                .unwrap_or("ES256")
+        })
+        .unwrap_or("ES256");
     config.insert(
         "signing_algorithm".into(),
-        toml::Value::String("ES256".into()),
+        toml::Value::String(signing_algorithm.into()),
     );
     config.insert(
         "signing_key_id".into(),

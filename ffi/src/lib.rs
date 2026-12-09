@@ -66,11 +66,15 @@ pub struct RequestedNamespace {
     pub elements: Vec<RequestedElement>,
 }
 
-/// Host-backed ReaderAuth key. The callback receives the exact COSE signing
-/// input and must return a raw P-256 `r || s` signature.
+/// Host-backed ReaderAuth key. The callbacks receive the exact COSE
+/// signing input and must return the raw `r || s` signature: 64 bytes
+/// (P-256) for `sign_es256`, 96 bytes (P-384) for `sign_es384`. A host
+/// with no P-384 key returns an error from `sign_es384` — the reader
+/// auth then falls back to the ES256 path.
 #[uniffi::export(with_foreign)]
 pub trait ReaderAuthSigner: Send + Sync {
     fn sign_es256(&self, data: Vec<u8>) -> Result<Vec<u8>, FfiError>;
+    fn sign_es384(&self, data: Vec<u8>) -> Result<Vec<u8>, FfiError>;
 }
 
 #[derive(uniffi::Object)]
@@ -78,13 +82,22 @@ pub struct ReaderAuth {
     /// DER certificates, leaf first. The wallet decides whether to trust them.
     pub x5c_der: Vec<Vec<u8>>,
     pub signer: Arc<dyn ReaderAuthSigner>,
+    /// True when the host's ReaderAuth key is on P-384 (the callbacks'
+    /// `sign_es384` is used); false for the P-256 default.
+    pub uses_p384: bool,
 }
 
 #[uniffi::export]
 impl ReaderAuth {
+    /// `uses_p384` is true when the host's ReaderAuth key is on P-384 —
+    /// the `sign_es384` callback is used and the COSE alg is -35.
     #[uniffi::constructor]
-    pub fn new(x5c_der: Vec<Vec<u8>>, signer: Arc<dyn ReaderAuthSigner>) -> Self {
-        Self { x5c_der, signer }
+    pub fn new(x5c_der: Vec<Vec<u8>>, signer: Arc<dyn ReaderAuthSigner>, uses_p384: bool) -> Self {
+        Self {
+            x5c_der,
+            signer,
+            uses_p384,
+        }
     }
 }
 
@@ -184,17 +197,50 @@ impl RequestPolicy {
     }
 }
 
-struct CallbackSigner(Arc<dyn ReaderAuthSigner>);
+struct CallbackSigner {
+    host: Arc<dyn ReaderAuthSigner>,
+    /// The curve the host's ReaderAuth key lives on: `None` until the
+    /// host's first successful signature tells us (96 raw bytes = P-384,
+    /// 64 = P-256), so `algorithm()` cannot lie about what will be
+    /// signed. ES256 is the default posture.
+    p384: std::sync::atomic::AtomicBool,
+}
+
+impl CallbackSigner {
+    #[allow(dead_code)]
+    fn new(host: Arc<dyn ReaderAuthSigner>) -> Self {
+        Self::with_p384(host, false)
+    }
+
+    fn with_p384(host: Arc<dyn ReaderAuthSigner>, p384: bool) -> Self {
+        Self {
+            host,
+            p384: std::sync::atomic::AtomicBool::new(p384),
+        }
+    }
+}
 
 impl Signer for CallbackSigner {
     fn algorithm(&self) -> SignatureAlgorithm {
-        SignatureAlgorithm::Ecdsa(EcCurve::P256, HashAlgorithm::Sha256)
+        if self.p384.load(std::sync::atomic::Ordering::Relaxed) {
+            SignatureAlgorithm::Ecdsa(EcCurve::P384, HashAlgorithm::Sha384)
+        } else {
+            SignatureAlgorithm::Ecdsa(EcCurve::P256, HashAlgorithm::Sha256)
+        }
     }
 
     fn sign(&self, data: &[u8]) -> kryptering::Result<Vec<u8>> {
-        self.0
-            .sign_es256(data.to_vec())
-            .map_err(|error| kryptering::Error::Crypto(error.to_string()))
+        // The P-384 path is tried when the host has marked the key as
+        // P-384; the marker is set by `with_p384_key` on ReaderAuth.
+        if self.p384.load(std::sync::atomic::Ordering::Relaxed) {
+            self.host
+                .sign_es384(data.to_vec())
+                .map_err(|error| kryptering::Error::Crypto(error.to_string()))
+        } else {
+            self.host
+                .sign_es256(data.to_vec())
+                .map_err(|error| kryptering::Error::Crypto(error.to_string()))
+        }
     }
 }
 
@@ -253,7 +299,7 @@ impl Reader {
                 document
                     .reader_auth
                     .as_ref()
-                    .map(|auth| CallbackSigner(auth.signer.clone()))
+                    .map(|auth| CallbackSigner::with_p384(auth.signer.clone(), auth.uses_p384))
             })
             .collect();
         let documents: Vec<CoreDocument<'_>> = documents

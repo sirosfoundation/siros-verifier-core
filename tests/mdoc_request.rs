@@ -275,6 +275,25 @@ fn invalid_request_shapes_are_refused() {
 }
 
 #[test]
+fn a_non_ecdsa_reader_signer_refuses() {
+    // The reader-auth gate: an Ed25519 signer (not an ECDSA pair) must
+    // refuse — not fall through to a mismatched signature check.
+    let spec = spec_request();
+    let (signature, certificate, _) = spec_auth(&decode(&spec));
+    let transcript = session().transcript_bytes().to_vec();
+    let mut signer = ReplaySigner::es256(signature);
+    signer.algorithm = SignatureAlgorithm::Ed25519;
+    let chain = [certificate];
+    let mut document = mdl_document();
+    document.reader_auth = Some(ReaderAuthParams {
+        signer: &signer,
+        x5c_der: &chain,
+    });
+    let err = build_device_request(&transcript, &[document]).expect_err("the gate must fire");
+    assert!(err.to_string().contains("reader_auth"), "{err}");
+}
+
+#[test]
 fn reader_auth_configuration_and_signature_failures_are_refused() {
     let spec = spec_request();
     let (signature, certificate, _) = spec_auth(&decode(&spec));
@@ -288,6 +307,8 @@ fn reader_auth_configuration_and_signature_failures_are_refused() {
         signer: &signer,
         x5c_der: &chain,
     });
+    // ES384 is legal now; the ES256-length signature against the P-256
+    // certificate still fails (the signature-width/cross check).
     assert!(build_device_request(&transcript, &[document]).is_err());
 
     let signer = ReplaySigner::es256(signature.clone());

@@ -305,13 +305,29 @@ fn signature_only_mode_rejects_mac_and_vice_versa() {
 }
 
 #[test]
-fn rejects_issuer_alg_other_than_es256() {
+fn rejects_a_non_ecdsa_issuer_alg() {
+    // An alg label outside the ECDSA pair (e.g. EdDSA's -8) must refuse
+    // at the alg gate — not fall through to a signature check.
+    rejects(
+        Spec {
+            issuer_alg: -8,
+            ..Default::default()
+        },
+        "issuer_alg_not_ecdsa",
+    );
+}
+
+#[test]
+fn rejects_issuer_alg_curve_mismatch() {
+    // A -35 (ES384) alg label over a P-256 key's ES256 signature: the
+    // alg/curve cross-check refuses the mismatch (ES384 is valid — with
+    // a P-384 key).
     rejects(
         Spec {
             issuer_alg: -35,
             ..Default::default()
         },
-        "issuer_alg_not_es256",
+        "cose_alg_curve_mismatch",
     );
 }
 #[test]

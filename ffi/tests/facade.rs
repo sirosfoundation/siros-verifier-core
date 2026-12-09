@@ -109,6 +109,10 @@ impl ReaderAuthSigner for ReplaySigner {
     fn sign_es256(&self, _data: Vec<u8>) -> Result<Vec<u8>, FfiError> {
         Ok(self.0.clone())
     }
+
+    fn sign_es384(&self, _data: Vec<u8>) -> Result<Vec<u8>, FfiError> {
+        Ok(self.0.clone())
+    }
 }
 
 fn requested_document(doc_type: &str, namespace: &str, identifiers: &[&str]) -> RequestedDocument {
@@ -140,6 +144,7 @@ fn spec_document(spec: &[u8]) -> RequestedDocument {
     let auth = ReaderAuth::new(
         vec![certificate],
         std::sync::Arc::new(ReplaySigner(signature)),
+        false,
     );
     RequestedDocument {
         doc_type: "org.iso.18013.5.1.mDL".into(),

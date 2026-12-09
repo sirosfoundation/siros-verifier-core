@@ -1200,6 +1200,10 @@ pub struct VpBackend {
     sealer: SessionSealer,
     gate: TrustGate,
     signer: kryptering::SoftwareSigner,
+    /// The JWS alg the signer signs with (ES256/ES384), derived from
+    /// the leaf certificate's curve — the armed request, the re-sign
+    /// path, and the AS metadata all follow it.
+    signing_alg: String,
     chain_der: Vec<Vec<u8>>,
     /// Retained previous request-signing key/chain generations, most
     /// recent rotation first. In-flight flows created before a rotation
@@ -1507,6 +1511,27 @@ struct StatusListRefusal {
     description: String,
 }
 
+/// The JWS alg name for the request signer — derived from the leaf
+/// certificate's curve: ES256 for P-256, ES384 for P-384. The armed
+/// request's signing alg, the re-sign path, and the AS metadata's
+/// advertised list all follow the signing key's own curve, never a
+/// literal.
+fn signing_alg_name(chain_der: &[Vec<u8>]) -> String {
+    match chain_der
+        .first()
+        .map(|leaf| siros_verifier_core::sdjwt::jwk_from_cert_der(leaf))
+    {
+        Some(Ok(jwk)) => {
+            let crv = jwk.crv.clone().unwrap_or_else(|| "P-256".into());
+            match crv.as_str() {
+                "P-384" => "ES384".to_owned(),
+                _ => "ES256".to_owned(),
+            }
+        }
+        _ => "ES256".to_owned(),
+    }
+}
+
 impl VpBackend {
     /// Emit the verified-outcome event (the WMP relay leg's input).
     /// Called on the DONE path only — refusals carry no credential
@@ -1630,6 +1655,7 @@ impl VpBackend {
                 .map_err(|e| Error::Internal(format!("session sealer: {}", e.code())))?,
             gate,
             signer,
+            signing_alg: signing_alg_name(&chain_der),
             chain_der,
             previous_signers: Vec::new(),
             clock,
@@ -3087,9 +3113,22 @@ impl Backend for VpBackend {
                 .module_base
                 .strip_suffix(&format!("/{}", self.name))
                 .unwrap_or(&self.module_base);
-            oid4vp::create_dc_api_request(&cfg, &self.signer, "ES256", &self.chain_der, now, base)
+            oid4vp::create_dc_api_request(
+                &cfg,
+                &self.signer,
+                self.signing_alg.as_str(),
+                &self.chain_der,
+                now,
+                base,
+            )
         } else {
-            oid4vp::create_request(&cfg, &self.signer, "ES256", &self.chain_der, now)
+            oid4vp::create_request(
+                &cfg,
+                &self.signer,
+                self.signing_alg.as_str(),
+                &self.chain_der,
+                now,
+            )
         }
         .map_err(|e| Error::Internal(format!("request: {}: {}", e.code(), e)))?;
         let client_id = session.client_id.clone();
@@ -3218,7 +3257,8 @@ impl Backend for VpBackend {
                     "jwks_uri": format!("{origin}/.well-known/jwks.json"),
                     // The request object's signature algorithm(s): the
                     // verifier signs the armed request with ES256.
-                    "request_object_signing_alg_values_supported": ["ES256"],
+                    "request_object_signing_alg_values_supported":
+                        [self.signing_alg.clone()],
                     "response_types_supported": ["vp_token"],
                     "response_modes_supported": ["direct_post", "direct_post.jwt"],
                     // The verifier is a public client as the AS: no

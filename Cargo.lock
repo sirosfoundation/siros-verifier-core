@@ -5591,6 +5591,7 @@ dependencies = [
  "jose-rs 0.10.0",
  "kryptering 0.7.0",
  "p256 0.14.0",
+ "p384 0.14.0",
  "rcgen",
  "serde",
  "serde_json",
