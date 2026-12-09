@@ -80,6 +80,55 @@ impl SetMember {
         p256::PublicKey::from_sec1_bytes(spki.subject_public_key.raw_bytes())
             .map_err(|_| KeyError::Malformed)
     }
+
+    /// The certificate's public key for the CATALOG-declared curve
+    /// (issue #121: the curve check is catalog-driven, not fixed to
+    /// P-256). "P-384" validates the SECP384R1 named curve the same
+    /// way PRIME256V1 validates above — the arithmetic the circuit
+    /// runs over decides which keys may feed it, and the declaration
+    /// comes from the circuit catalog, never from the certificate.
+    pub fn key_for_curve(&self, declared: &str) -> std::result::Result<DeclaredCurveKey, KeyError> {
+        use x509_cert::der::oid::ObjectIdentifier;
+        const ID_EC_PUBLIC_KEY: ObjectIdentifier =
+            ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
+        const PRIME256V1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.3.1.7");
+        const SECP384R1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.132.0.34");
+        let (wanted, wants_p384) = match declared {
+            "P-256" => (PRIME256V1, false),
+            "P-384" => (SECP384R1, true),
+            other => return Err(KeyError::WrongCurve(other.to_owned())),
+        };
+        let cert = x509_cert::Certificate::from_der(&self.der).map_err(|_| KeyError::Malformed)?;
+        let spki = &cert.tbs_certificate.subject_public_key_info;
+        if spki.algorithm.oid != ID_EC_PUBLIC_KEY {
+            return Err(KeyError::NotEcdsa);
+        }
+        let curve = spki
+            .algorithm
+            .parameters
+            .as_ref()
+            .and_then(|p| p.decode_as::<ObjectIdentifier>().ok())
+            .ok_or(KeyError::Malformed)?;
+        if curve != wanted {
+            return Err(KeyError::WrongCurve(curve.to_string()));
+        }
+        if wants_p384 {
+            p384::PublicKey::from_sec1_bytes(spki.subject_public_key.raw_bytes())
+                .map(DeclaredCurveKey::P384)
+                .map_err(|_| KeyError::Malformed)
+        } else {
+            p256::PublicKey::from_sec1_bytes(spki.subject_public_key.raw_bytes())
+                .map(DeclaredCurveKey::P256)
+                .map_err(|_| KeyError::Malformed)
+        }
+    }
+}
+
+/// A certificate key on the catalog-declared curve (issue #121): the
+/// parse validated the curve the circuit's arithmetic runs over.
+pub enum DeclaredCurveKey {
+    P256(p256::PublicKey),
+    P384(p384::PublicKey),
 }
 
 /// The questions to put to the trust layer for one element.
