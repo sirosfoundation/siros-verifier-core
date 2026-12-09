@@ -28,6 +28,23 @@ use crate::{Error, Result};
 pub enum EcKey {
     P256(VerifyingKey),
     P384(VerifyingKey384),
+    /// An OKP public key (issue #126, wallet-core #270's generic key
+    /// handling): COSE kty 1, the curve's number in `-1` and the raw
+    /// public key bytes at `-2` (RFC 9053 §7) — Ed448 is curve 7. The
+    /// ECDSA verification paths take P-256/P-384 only; the OKP key
+    /// PARSES (so a wrong-alg presentation refuses at the alg gate
+    /// with the truth named, not at the key parse), and every verify
+    /// path on it fails closed until an Ed448 verify exists.
+    Okp {
+        crv: i64,
+        key: Vec<u8>,
+    },
+    /// An AKP public key (RFC 9964): COSE kty 7 with the raw public
+    /// key bytes at `-1` — ML-DSA's form. Same posture as OKP: parsed,
+    /// never silently verified.
+    Akp {
+        key: Vec<u8>,
+    },
 }
 
 impl EcKey {
@@ -47,11 +64,14 @@ impl EcKey {
     }
 
     /// The COSE alg this key signs with: -7 (ES256) on P-256, -35
-    /// (ES384) on P-384.
+    /// (ES384) on P-384. An OKP or AKP key signs with no ECDSA pair —
+    /// the callers that reach this for one have already refused at the
+    /// alg gate; here the unreachable arm names the invariant.
     fn cose_alg(&self) -> i64 {
         match self {
             Self::P256(_) => -7,
             Self::P384(_) => -35,
+            Self::Okp { .. } | Self::Akp { .. } => 0,
         }
     }
 
@@ -69,6 +89,11 @@ impl EcKey {
                 key.verify(tbs, &sig)
                     .map_err(|_| Error::Integrity("cose_signature".into()))
             }
+            // No ECDSA verification exists for OKP (Ed448) or AKP
+            // (ML-DSA) keys — the alg gates refuse their presentations
+            // before a key reaches a verify; reaching here means a
+            // gate failed open and the verify is the last wall.
+            Self::Okp { .. } | Self::Akp { .. } => Err(policy("device_key_alg_unsupported")),
         }
     }
 
@@ -78,7 +103,9 @@ impl EcKey {
         match self {
             Self::P256(key) => Ok(PublicKey::from_sec1_bytes(&key.to_sec1_bytes())
                 .map_err(|_| malformed("key_off_curve"))?),
-            Self::P384(_) => Err(policy("device_mac_requires_p256")),
+            Self::P384(_) | Self::Okp { .. } | Self::Akp { .. } => {
+                Err(policy("device_mac_requires_p256"))
+            }
         }
     }
 }
@@ -346,7 +373,12 @@ pub(crate) fn cose_key(v: &Value) -> Result<EcKey> {
     let Value::Map(m) = v else {
         return Err(malformed("cose_key_not_map"));
     };
-    let (mut kty, mut crv, mut x, mut y) = (None, None, None, None);
+    let (mut kty, mut crv, mut x, mut y): (
+        Option<Value>,
+        Option<Value>,
+        Option<Value>,
+        Option<Value>,
+    ) = (None, None, None, None);
     for (k, val) in m {
         let Value::Integer(k) = k else { continue };
         match i64::try_from(*k).unwrap_or(i64::MAX) {
@@ -354,11 +386,38 @@ pub(crate) fn cose_key(v: &Value) -> Result<EcKey> {
             -1 => crv = Some(val.clone()),
             -2 => x = Some(val.clone()),
             -3 => y = Some(val.clone()),
+            // The AKP public key rides label -1 (RFC 9964) — the same
+            // label EC2 uses for its curve. Both are collected; the kty
+            // below decides which reading applies.
             -4 => return Err(policy("cose_key_has_private_part")),
             _ => {}
         }
     }
+    // AKP first: kty 7 with its public key at -1 (the label EC2 reads as
+    // the curve). The two shapes share the label, so the kty decides.
+    if kty == Some(Value::Integer(7.into())) {
+        let Value::Bytes(key) = crv
+            .clone()
+            .ok_or_else(|| malformed("akp_key_pub_missing"))?
+        else {
+            return Err(malformed("akp_key_pub_missing"));
+        };
+        return Ok(EcKey::Akp { key });
+    }
     if kty != Some(Value::Integer(2.into())) {
+        // OKP: kty 1, the curve at -1, the raw public key at -2
+        // (issue #126: read the shape — Ed448 is curve 7).
+        if kty == Some(Value::Integer(1.into())) {
+            let crv_num = crv
+                .as_ref()
+                .and_then(Value::as_integer)
+                .and_then(|i| i64::try_from(i).ok())
+                .ok_or_else(|| malformed("okp_key_crv_missing"))?;
+            let Value::Bytes(key) = x.clone().ok_or_else(|| malformed("okp_key_x_missing"))? else {
+                return Err(malformed("okp_key_x_missing"));
+            };
+            return Ok(EcKey::Okp { crv: crv_num, key });
+        }
         return Err(policy("device_key_not_ec"));
     }
     let expected = match crv {
@@ -379,6 +438,28 @@ pub(crate) fn cose_key(v: &Value) -> Result<EcKey> {
     sec1.extend(x);
     sec1.extend(y);
     EcKey::from_sec1_bytes(&sec1).map_err(|_| malformed("device_key_off_curve"))
+}
+
+/// The COSE_Key parse, exposed for the integration tests (issue #126's
+/// OKP/AKP shapes): the tests drive the same parser the device-key
+/// path uses, not a copy.
+#[doc(hidden)]
+pub fn cose_key_for_test(v: &Value) -> Result<EcKey> {
+    cose_key(v)
+}
+
+#[doc(hidden)]
+impl EcKey {
+    /// The raw ECDSA verify, exposed for the integration tests' fail-
+    /// closed assertions.
+    pub fn verify_for_test(&self, tbs: &[u8], sig: &[u8]) -> Result<()> {
+        self.verify(tbs, sig)
+    }
+
+    /// The P-256 view, exposed for the integration tests.
+    pub fn try_p256_for_test(&self) -> Result<p256::PublicKey> {
+        self.try_p256()
+    }
 }
 
 /// The issuerAuth chain's leaf: an EC public key on either accepted

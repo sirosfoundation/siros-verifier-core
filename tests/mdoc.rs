@@ -168,3 +168,61 @@ fn bit_flips_only_verify_inside_the_certificate() {
     );
     assert_eq!(good[outside[0]], 0xf6);
 }
+
+#[test]
+fn okp_and_akp_cose_keys_parse() {
+    // Issue #126 (wallet-core #270's generic key handling): the device
+    // key COSE_Key may arrive as OKP (kty 1 — Ed448 is curve 7, the raw
+    // public key at -2) or AKP (kty 7, RFC 9964, the raw public key at
+    // -1). Both PARSE — the alg gates then name the truthful refusal,
+    // never the key parse.
+    let okp = cose_key_of(&[
+        (1, ciborium::Value::Integer(1.into())),        // kty: OKP
+        (-1, ciborium::Value::Integer(7.into())),       // crv: Ed448
+        (-2, ciborium::Value::Bytes(vec![0x11u8; 57])), // the raw public key
+    ]);
+    match okp {
+        EcKey::Okp { crv, key } => {
+            assert_eq!(crv, 7);
+            assert_eq!(key.len(), 57, "Ed448's raw public key width");
+        }
+        other => panic!("the OKP shape must parse: {other:?}"),
+    }
+    let akp = cose_key_of(&[
+        (1, ciborium::Value::Integer(7.into())),          // kty: AKP
+        (-1, ciborium::Value::Bytes(vec![0x22u8; 2560])), // the ML-DSA public key at pub
+    ]);
+    match akp {
+        EcKey::Akp { key } => assert_eq!(key.len(), 2560, "the raw ML-DSA public key"),
+        other => panic!("the AKP shape must parse: {other:?}"),
+    }
+    // The EC2 shapes need a real on-curve point — every mdoc sim test
+    // already drives that parser arm with live keys, so the dummy
+    // coordinates here would refuse at the SEC1 check as designed.
+
+    // An OKP/AKP key fails CLOSED at any ECDSA verification — no
+    // signature path accepts it, and no gate that failed open gets past
+    // the verify as the last wall.
+    let okp = EcKey::Okp {
+        crv: 7,
+        key: vec![0x11; 57],
+    };
+    let err = okp.verify_for_test(b"tbs", &[0u8; 64]).unwrap_err();
+    assert!(
+        err.to_string().contains("device_key_alg_unsupported"),
+        "{err}"
+    );
+    let akp = EcKey::Akp {
+        key: vec![0x22; 2560],
+    };
+    assert!(akp.try_p256_for_test().is_err());
+}
+
+fn cose_key_of(members: &[(i64, ciborium::Value)]) -> EcKey {
+    use ciborium::Value as C;
+    let map: Vec<(C, C)> = members
+        .iter()
+        .map(|(k, v)| (C::Integer((*k).into()), v.clone()))
+        .collect();
+    siros_verifier_core::mdoc::cose_key_for_test(&C::Map(map)).unwrap()
+}
