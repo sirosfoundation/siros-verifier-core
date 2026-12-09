@@ -16,6 +16,7 @@ use p256::{PublicKey, SecretKey};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+use crate::mdoc::EcKey;
 use crate::{Error, Result};
 
 const MAX_MESSAGE: usize = 1 << 20;
@@ -64,7 +65,10 @@ fn iv(id: [u8; 8], counter: u32) -> [u8; 12] {
 
 impl ReaderSession {
     /// `transcript_bytes` is the tag-24 wrapped SessionTranscript (Annex D "SessionTranscriptBytes").
-    pub fn new(ereader: &SecretKey, edevice: &PublicKey, transcript_bytes: &[u8]) -> Result<Self> {
+    /// The online session's ECDH is P-256 by construction (ISO 18013-5);
+    /// a device key on another curve is refused.
+    pub fn new(ereader: &SecretKey, edevice: &EcKey, transcript_bytes: &[u8]) -> Result<Self> {
+        let edevice = edevice.try_p256()?;
         let zab = diffie_hellman(ereader.to_nonzero_scalar(), edevice.as_affine());
         let z = zab.raw_secret_bytes();
         Ok(Self {
@@ -357,7 +361,7 @@ impl ReaderHandshake {
         let Value::Bytes(key_bytes) = &**inner else {
             return Err(Error::Malformed("device_key_not_bytes".into()));
         };
-        let edevice = crate::mdoc::cose_key_p256(&parse_exact(key_bytes, "device_key_cbor")?)?;
+        let edevice = crate::mdoc::cose_key(&parse_exact(key_bytes, "device_key_cbor")?)?;
         validate_handover_cbor(handover)?;
 
         let mut st = vec![0x83];

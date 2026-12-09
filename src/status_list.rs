@@ -110,7 +110,7 @@ fn header(token: &str) -> Result<JoseHeader> {
     }
     let header =
         jws::decode_header(token).map_err(|e| malformed(format!("status_list_header: {e}")))?;
-    if header.alg != "ES256" {
+    if !matches!(header.alg.as_str(), "ES256" | "ES384") {
         return Err(policy("status_list_alg"));
     }
     if header.typ.as_deref() != Some("statuslist+jwt") {
@@ -193,9 +193,11 @@ pub fn verify_token(
 /// The CWT form's protected-header typ (draft-ietf-oauth-status-list -21
 /// §5.2): the FULL media type — `application/statuslist+cwt`, label 16.
 const CWT_TYP: &str = "application/statuslist+cwt";
-/// COSE algorithm ES256 (RFC 9053 §2) — the one alg the JWT side accepts,
-/// the one alg this side accepts.
+/// COSE algorithm ES256 (RFC 9053 §2) — one of the two algs the JWT side
+/// accepts, one of the two this side accepts.
 const COSE_ES256: i64 = -7;
+/// COSE algorithm ES384 — accepted when the key is on P-384.
+const COSE_ES384: i64 = -35;
 
 /// Verify a `statuslist+cwt` (draft-ietf-oauth-status-list **-21** §5.2)
 /// against the URI the credential referenced and return its claims and
@@ -245,7 +247,8 @@ pub fn verify_token_cwt(
                 _ => None,
             })
     };
-    if int_label(&protected, 1) != Some(COSE_ES256) {
+    let alg = int_label(&protected, 1);
+    if alg != Some(COSE_ES256) && alg != Some(COSE_ES384) {
         return Err(policy("status_list_alg"));
     }
     let typ_ok = protected.iter().any(|(k, v)| {
@@ -276,13 +279,14 @@ pub fn verify_token_cwt(
     };
     let kid = kid_text(unprotected_entries).or_else(|| kid_text(Some(&protected.clone())));
 
-    // The signature: ES256 over the Sig_structure — the same construction
-    // mdoc's COSE rides.
+    // The signature: ES256 or ES384 over the Sig_structure — the same
+    // construction mdoc's COSE rides, the alg following the key's curve.
     let verifying = verifying_key(key)?;
-    crate::mdoc::verify_es256(
+    crate::mdoc::verify_cose_ecdsa(
         &verifying,
         &crate::mdoc::sig_structure("Signature1", &protected_bytes, &payload),
         &signature_bytes,
+        alg,
     )
     .map_err(|e| integrity(format!("status list signature: {e}")))?;
 
@@ -428,7 +432,7 @@ fn parse_cwt_parts(cwt: &[u8]) -> Result<CoseSign1Parts> {
     ))
 }
 
-fn verifying_key(key: &Jwk) -> Result<p256::ecdsa::VerifyingKey> {
+fn verifying_key(key: &Jwk) -> Result<crate::mdoc::EcKey> {
     let x = crate::b64u_decode(
         key.x
             .as_deref()
@@ -441,10 +445,13 @@ fn verifying_key(key: &Jwk) -> Result<p256::ecdsa::VerifyingKey> {
             .ok_or_else(|| malformed("status list cwt key is not a public EC jwk"))?,
     )
     .map_err(|_| malformed("status list cwt key y is not b64u"))?;
-    let mut uncompressed = vec![0x04u8];
-    uncompressed.extend_from_slice(&x);
-    uncompressed.extend_from_slice(&y);
-    p256::ecdsa::VerifyingKey::from_sec1_bytes(&uncompressed)
+    let uncompressed = {
+        let mut v = vec![0x04u8];
+        v.extend_from_slice(&x);
+        v.extend_from_slice(&y);
+        v
+    };
+    crate::mdoc::EcKey::from_sec1_bytes(&uncompressed)
         .map_err(|e| integrity(format!("status list cwt key: {e}")))
 }
 
@@ -659,7 +666,9 @@ mod cwt_tests {
             0x648c_5bea_i64 + 1,
         )
         .unwrap_err();
-        assert!(err.to_string().contains("signature"), "{err}");
+        // The dummy point is not on P-256 — the curve-generic key parse
+        // rejects it before any signature check.
+        assert!(err.to_string().contains("cwt key"), "{err}");
     }
 
     /// exp in the past: expired, exactly as the JWT side.

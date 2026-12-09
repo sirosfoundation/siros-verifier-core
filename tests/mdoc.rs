@@ -3,6 +3,7 @@
 use ciborium::Value as C;
 use p256::SecretKey;
 use serde_json::Value;
+use siros_verifier_core::mdoc::EcKey;
 use siros_verifier_core::mdoc::*;
 use siros_verifier_core::mdoc_session::*;
 
@@ -27,7 +28,12 @@ fn response() -> Vec<u8> {
     sec1.extend(hex(v["edevice"]["x"].as_str().unwrap()));
     sec1.extend(hex(v["edevice"]["y"].as_str().unwrap()));
     let pk = p256::PublicKey::from_sec1_bytes(&sec1).unwrap();
-    let mut s = ReaderSession::new(&ereader(), &pk, &h(&v, "session_transcript_bytes")).unwrap();
+    let mut s = ReaderSession::new(
+        &ereader(),
+        &EcKey::P256(p256::ecdsa::VerifyingKey::from(&pk)),
+        &h(&v, "session_transcript_bytes"),
+    )
+    .unwrap();
     match s.decrypt(&h(&v, "session_data")).unwrap() {
         Incoming::Data { plaintext, .. } => plaintext,
         _ => panic!(),

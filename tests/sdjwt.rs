@@ -296,7 +296,8 @@ fn issuer_signature_and_header_checks() {
     ));
 
     // alg none and a disallowed alg are refused before any key use
-    for alg in ["none", "HS256", "ES384"] {
+    // (ES384 is allowed — the test at the bottom drives it end to end)
+    for alg in ["none", "HS256"] {
         let hdr = jose_rs::base64url::encode(
             format!(r#"{{"alg":"{alg}","typ":"dc+sd-jwt"}}"#).as_bytes(),
         );
@@ -1076,4 +1077,33 @@ mod ts12_transaction_data {
             "{err}"
         );
     }
+}
+
+#[test]
+fn an_es384_issued_sd_jwt_verifies() {
+    // ES384 end to end: the issuer key is a real P-384 key, the JWT is
+    // signed ES384 (jose-rs follows the JWK), and the verifier accepts
+    // it — the allowlist admits ES384 and the crypto path is
+    // alg-agnostic underneath.
+    let mut f = fx();
+    f.issuer = ec_jwk("ES384", "iss-384");
+    let issued = issue(&f.issuer, &spec(&f)).unwrap();
+    let p = present(
+        &issued,
+        &[],
+        Some(kb(&f, "https://rp.example", "nonce-value")),
+        HashAlg::Sha256,
+    )
+    .unwrap();
+    let res = verify(
+        &p,
+        &resolver(&f),
+        &params("https://rp.example", "nonce-value"),
+    );
+    assert!(res.is_ok(), "an ES384-issued SD-JWT must verify: {res:?}");
+    assert_eq!(
+        res.unwrap().issuer.alg,
+        "ES384",
+        "the evidence carries the actual signing alg"
+    );
 }

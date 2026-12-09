@@ -383,7 +383,9 @@ pub fn reissue_request_with_wallet_nonce(
     }
     let mut header =
         jws::decode_header(jar).map_err(|e| malformed(format!("request object header: {e}")))?;
-    if header.alg != "ES256" || header.typ.as_deref() != Some("oauth-authz-req+jwt") {
+    if !matches!(header.alg.as_str(), "ES256" | "ES384")
+        || header.typ.as_deref() != Some("oauth-authz-req+jwt")
+    {
         return Err(policy("unsupported request object type"));
     }
     let payload = jar
@@ -620,12 +622,12 @@ fn create_request_with_response_mode(
     let vp_formats_supported = cfg.vp_formats_supported.clone().unwrap_or_else(|| {
         if mdoc_requested {
             json!({
-                "dc+sd-jwt": { "sd-jwt_alg_values": ["ES256"], "kb-jwt_alg_values": ["ES256"] },
-                "mso_mdoc": { "issuerauth_alg_values": [-7], "deviceauth_alg_values": [-7] }
+                "dc+sd-jwt": { "sd-jwt_alg_values": ["ES256", "ES384"], "kb-jwt_alg_values": ["ES256", "ES384"] },
+                "mso_mdoc": { "issuerauth_alg_values": [-7, -35], "deviceauth_alg_values": [-7, -35] }
             })
         } else {
             json!({
-                "dc+sd-jwt": { "sd-jwt_alg_values": ["ES256"], "kb-jwt_alg_values": ["ES256"] }
+                "dc+sd-jwt": { "sd-jwt_alg_values": ["ES256", "ES384"], "kb-jwt_alg_values": ["ES256", "ES384"] }
             })
         }
     });
@@ -1377,11 +1379,16 @@ pub fn process_opened_response(
 
 /// A software signer from a private JWK, for tests and development.
 pub fn software_signer(jwk: &Jwk) -> Result<kryptering::SoftwareSigner> {
-    let alg = jose_rs::JwsAlgorithm::from_str(
-        jwk.alg
-            .as_deref()
-            .ok_or_else(|| malformed("JWK without alg"))?,
-    )?;
+    // The alg follows the key: an explicit `alg` label wins; otherwise the
+    // curve decides (P-256 → ES256, P-384 → ES384) — the signing key's
+    // own material is the truth, not a label a config pinned.
+    let alg = match jwk.alg.as_deref() {
+        Some(alg) => jose_rs::JwsAlgorithm::from_str(alg)?,
+        None => match jwk.crv.as_deref() {
+            Some("P-384") => jose_rs::JwsAlgorithm::from_str("ES384")?,
+            _ => jose_rs::JwsAlgorithm::from_str("ES256")?,
+        },
+    };
     let key = jose_rs::jwk::jwk_to_signature_key(jwk, alg, jose_rs::JwkOp::Sign)?;
     Ok(kryptering::SoftwareSigner::new(alg.to_crypto()?, key)
         .map_err(jose_rs::JoseError::Crypto)?)

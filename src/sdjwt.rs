@@ -366,7 +366,7 @@ impl<'a> VerifyParams<'a> {
         Self {
             now,
             leeway_secs: 60,
-            allowed_algs: &["ES256"],
+            allowed_algs: &["ES256", "ES384"],
             allow_legacy_typ: false,
             holder_binding,
         }

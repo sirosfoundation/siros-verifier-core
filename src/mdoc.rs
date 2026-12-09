@@ -14,10 +14,90 @@ use p256::ecdh::diffie_hellman;
 use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{Signature, VerifyingKey};
 use p256::{PublicKey, SecretKey};
+use p384::ecdsa::{Signature as Signature384, VerifyingKey as VerifyingKey384};
 use sha2::{Digest, Sha256, Sha384, Sha512};
 use x509_cert::der::{Decode, Encode};
 
 use crate::{Error, Result};
+
+/// An EC public key on either curve the verifier accepts — P-256 or
+/// P-384. The hand-rolled COSE paths (mdoc, status lists) key off the
+/// curve: ES256 (-7) is P-256, ES384 (-35) is P-384, and the alg must
+/// agree with the curve.
+#[derive(Debug, Clone)]
+pub enum EcKey {
+    P256(VerifyingKey),
+    P384(VerifyingKey384),
+}
+
+impl EcKey {
+    /// Build from the uncompressed SEC1 point bytes — the length decides
+    /// the curve: 65 bytes (0x04 + 32 + 32) is P-256, 97 bytes
+    /// (0x04 + 48 + 48) is P-384.
+    pub fn from_sec1_bytes(bytes: &[u8]) -> Result<Self> {
+        match bytes.len() {
+            65 => Ok(Self::P256(
+                VerifyingKey::from_sec1_bytes(bytes).map_err(|_| malformed("key_off_curve"))?,
+            )),
+            97 => Ok(Self::P384(
+                VerifyingKey384::from_sec1_bytes(bytes).map_err(|_| malformed("key_off_curve"))?,
+            )),
+            _ => Err(malformed("ec_key_sec1_len")),
+        }
+    }
+
+    /// The COSE alg this key signs with: -7 (ES256) on P-256, -35
+    /// (ES384) on P-384.
+    fn cose_alg(&self) -> i64 {
+        match self {
+            Self::P256(_) => -7,
+            Self::P384(_) => -35,
+        }
+    }
+
+    /// Verify a raw r||s signature over `tbs` under this key.
+    pub(crate) fn verify(&self, tbs: &[u8], sig: &[u8]) -> Result<()> {
+        match self {
+            Self::P256(key) => {
+                let sig = Signature::from_slice(sig).map_err(|_| malformed("signature_length"))?;
+                key.verify(tbs, &sig)
+                    .map_err(|_| Error::Integrity("cose_signature".into()))
+            }
+            Self::P384(key) => {
+                let sig =
+                    Signature384::from_slice(sig).map_err(|_| malformed("signature_length"))?;
+                key.verify(tbs, &sig)
+                    .map_err(|_| Error::Integrity("cose_signature".into()))
+            }
+        }
+    }
+
+    /// The P-256 view, when the key is on P-256 — the deviceMac path
+    /// (ECDH over P-256) is the one construction that stays curve-locked.
+    pub(crate) fn try_p256(&self) -> Result<PublicKey> {
+        match self {
+            Self::P256(key) => Ok(PublicKey::from_sec1_bytes(&key.to_sec1_bytes())
+                .map_err(|_| malformed("key_off_curve"))?),
+            Self::P384(_) => Err(policy("device_mac_requires_p256")),
+        }
+    }
+}
+
+/// Verify a COSE ECDSA signature: the declared alg must agree with the
+/// key's curve (ES256/-7 ↔ P-256, ES384/-35 ↔ P-384), then the raw
+/// r||s signature verifies over `tbs`.
+pub(crate) fn verify_cose_ecdsa(
+    key: &EcKey,
+    tbs: &[u8],
+    sig: &[u8],
+    alg: Option<i64>,
+) -> Result<()> {
+    let want = key.cose_alg();
+    if alg != Some(want) {
+        return Err(policy("cose_alg_curve_mismatch"));
+    }
+    key.verify(tbs, sig)
+}
 
 const MAX_DOCS: usize = 8;
 const MAX_ITEMS: usize = 1000;
@@ -51,7 +131,7 @@ pub struct MdocVerified {
     pub elements: BTreeMap<String, BTreeMap<String, Value>>,
     pub issuer: MdocIssuer,
     pub validity: Validity,
-    pub device_key: PublicKey,
+    pub device_key: EcKey,
 }
 
 pub enum DeviceKeyAuth<'a> {
@@ -259,13 +339,10 @@ pub(crate) fn sig_structure(context: &str, protected: &[u8], payload: &[u8]) -> 
     ]))
 }
 
-pub(crate) fn verify_es256(key: &VerifyingKey, tbs: &[u8], sig: &[u8]) -> Result<()> {
-    let sig = Signature::from_slice(sig).map_err(|_| malformed("signature_length"))?;
-    key.verify(tbs, &sig)
-        .map_err(|_| Error::Integrity("cose_signature".into()))
-}
-
-pub(crate) fn cose_key_p256(v: &Value) -> Result<PublicKey> {
+/// Parse the COSE device key: crv 1 (P-256, 32-byte coordinates) or
+/// crv 2 (P-384, 48-byte coordinates) — any other curve, or a private
+/// part, is refused.
+pub(crate) fn cose_key(v: &Value) -> Result<EcKey> {
     let Value::Map(m) = v else {
         return Err(malformed("cose_key_not_map"));
     };
@@ -281,27 +358,37 @@ pub(crate) fn cose_key_p256(v: &Value) -> Result<PublicKey> {
             _ => {}
         }
     }
-    if kty != Some(Value::Integer(2.into())) || crv != Some(Value::Integer(1.into())) {
-        return Err(policy("device_key_not_p256"));
+    if kty != Some(Value::Integer(2.into())) {
+        return Err(policy("device_key_not_ec"));
     }
+    let expected = match crv {
+        Some(Value::Integer(c)) => match i64::try_from(c).unwrap_or(i64::MAX) {
+            1 => (32, "p256"),
+            2 => (48, "p384"),
+            _ => return Err(policy("device_key_unsupported_crv")),
+        },
+        _ => return Err(malformed("cose_key_crv")),
+    };
     let (Some(Value::Bytes(x)), Some(Value::Bytes(y))) = (x, y) else {
         return Err(malformed("cose_key_xy"));
     };
-    if x.len() != 32 || y.len() != 32 {
+    if x.len() != expected.0 || y.len() != expected.0 {
         return Err(malformed("cose_key_xy_len"));
     }
     let mut sec1 = vec![4u8];
     sec1.extend(x);
     sec1.extend(y);
-    PublicKey::from_sec1_bytes(&sec1).map_err(|_| malformed("device_key_off_curve"))
+    EcKey::from_sec1_bytes(&sec1).map_err(|_| malformed("device_key_off_curve"))
 }
 
-pub(crate) fn leaf_key(der: &[u8]) -> Result<VerifyingKey> {
+/// The issuerAuth chain's leaf: an EC public key on either accepted
+/// curve — the SEC1 length decides (65 bytes P-256, 97 bytes P-384).
+pub(crate) fn leaf_key(der: &[u8]) -> Result<EcKey> {
     let cert = x509_cert::Certificate::from_der(der).map_err(|_| malformed("x5chain_cert"))?;
     let spki = cert.tbs_certificate.subject_public_key_info;
     spki.to_der().map_err(|_| malformed("x5chain_spki"))?;
-    VerifyingKey::from_sec1_bytes(spki.subject_public_key.raw_bytes())
-        .map_err(|_| policy("issuer_key_not_p256"))
+    EcKey::from_sec1_bytes(spki.subject_public_key.raw_bytes())
+        .map_err(|_| policy("issuer_key_not_ec"))
 }
 
 fn x5chain(unprotected: &Value) -> Result<Vec<Vec<u8>>> {
@@ -373,16 +460,18 @@ fn verify_document(doc: &Value, p: &Params) -> Result<MdocVerified> {
         return Err(malformed("issuer_auth_shape"));
     }
     let protected = as_bytes(&ia[0])?;
-    if protected_alg(protected)?.alg != -7 {
-        return Err(policy("issuer_alg_not_es256"));
+    let alg = protected_alg(protected)?.alg;
+    if alg != -7 && alg != -35 {
+        return Err(policy("issuer_alg_not_ecdsa"));
     }
     let chain = x5chain(&ia[1])?;
     let payload = as_bytes(&ia[2])?;
     let key = leaf_key(&chain[0])?;
-    verify_es256(
+    verify_cose_ecdsa(
         &key,
         &sig_structure("Signature1", protected, payload),
         as_bytes(&ia[3])?,
+        Some(alg),
     )?;
 
     // --- MSO
@@ -423,7 +512,7 @@ fn verify_document(doc: &Value, p: &Params) -> Result<MdocVerified> {
         return Err(policy("expired"));
     }
     let dki = text_map(get(&mso, "deviceKeyInfo")?)?;
-    let device_key = cose_key_p256(get(&dki, "deviceKey")?)?;
+    let device_key = cose_key(get(&dki, "deviceKey")?)?;
 
     // --- element digests
     let value_digests = text_map(get(&mso, "valueDigests")?)?;
@@ -502,14 +591,15 @@ fn verify_document(doc: &Value, p: &Params) -> Result<MdocVerified> {
             }
             empty_map(&a[1])?;
             let prot = as_bytes(&a[0])?;
-            if protected_alg(prot)?.alg != -7 {
-                return Err(policy("device_alg_not_es256"));
+            let alg = protected_alg(prot)?.alg;
+            if alg != -7 && alg != -35 {
+                return Err(policy("device_alg_not_ecdsa"));
             }
-            let vk = VerifyingKey::from(&device_key);
-            verify_es256(
-                &vk,
+            verify_cose_ecdsa(
+                &device_key,
                 &sig_structure("Signature1", prot, &da_bytes),
                 as_bytes(&a[3])?,
+                Some(alg),
             )?;
         }
         (None, Some(mac), 1) => {
@@ -525,7 +615,8 @@ fn verify_document(doc: &Value, p: &Params) -> Result<MdocVerified> {
             if protected_alg(prot)?.alg != 5 {
                 return Err(policy("device_mac_alg_not_hmac256"));
             }
-            let z = diffie_hellman(ereader.to_nonzero_scalar(), device_key.as_affine());
+            let device_p256 = device_key.try_p256()?;
+            let z = diffie_hellman(ereader.to_nonzero_scalar(), device_p256.as_affine());
             let salt = Sha256::digest(p.session_transcript_bytes);
             let hk = Hkdf::<Sha256>::new(Some(&salt), z.raw_secret_bytes());
             let mut k = zeroize::Zeroizing::new([0u8; 32]);

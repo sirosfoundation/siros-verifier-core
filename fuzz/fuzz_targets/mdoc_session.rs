@@ -11,7 +11,9 @@ fuzz_target!(|data: &[u8]| {
     let fixture = iso();
     let mut session = ReaderSession::new(
         &fixture.ereader,
-        &fixture.edevice,
+        &siros_verifier_core::mdoc::EcKey::P256(p256::ecdsa::VerifyingKey::from(
+            &fixture.edevice,
+        )),
         &fixture.transcript,
     )
     .unwrap();

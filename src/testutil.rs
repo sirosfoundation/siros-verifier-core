@@ -54,7 +54,11 @@ fn salt() -> String {
 }
 
 pub fn ec_jwk(alg: &str, kid: &str) -> Jwk {
-    let mut jwk = jose_rs::jwk::generate_ec("P-256").expect("keygen");
+    let curve = match alg {
+        "ES384" => "P-384",
+        _ => "P-256",
+    };
+    let mut jwk = jose_rs::jwk::generate_ec(curve).expect("keygen");
     jwk.alg = Some(alg.to_owned());
     jwk.kid = Some(kid.to_owned());
     jwk

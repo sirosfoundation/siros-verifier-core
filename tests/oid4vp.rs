@@ -1013,11 +1013,11 @@ fn mixed_sd_jwt_and_mdoc_presentations_stay_distinct() {
     .unwrap();
     assert_eq!(
         payload["client_metadata"]["vp_formats_supported"]["mso_mdoc"]["issuerauth_alg_values"],
-        json!([-7])
+        json!([-7, -35])
     );
     assert_eq!(
         payload["client_metadata"]["vp_formats_supported"]["mso_mdoc"]["deviceauth_alg_values"],
-        json!([-7])
+        json!([-7, -35])
     );
     let sd = present(
         &w.issued,
