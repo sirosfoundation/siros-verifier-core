@@ -83,7 +83,7 @@ M = [
  ("mr", 'if documents.is_empty() {', 'if false {', "request empty documents"),
  ("mr", 'if duplicate(document.namespaces.iter().map(|ns| ns.namespace.as_str())) {', 'if false {', "request duplicate namespace"),
  ("mr", 'if duplicate(\n            namespace\n                .elements\n                .iter()\n                .map(|element| element.identifier.as_str()),\n        ) {', 'if false {', "request duplicate element"),
- ("mr", 'if !es256 && !es384 {', 'if false', "reader auth algorithm"),
+ ("mr", 'if !es256 && !es384 {', 'if false {', "reader auth algorithm"),
  ("mr", 'leaf_key(leaf)?.verify(&signing_input, &signature)?;', '', "reader auth signature"),
  ("ms", 'if select.is_empty() || request.is_some_and(|message| message.is_empty()) {', 'if false {', "handover empty NDEF"),
  ("ms", 'Some(Value::Text(v)) if v == "1.0" || v == "1.1" => {}', 'Some(Value::Text(_)) => {}', "handshake engagement version"),
