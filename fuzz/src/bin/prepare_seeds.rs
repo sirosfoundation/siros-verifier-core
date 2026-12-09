@@ -31,7 +31,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let fixture = iso();
     let mut session = ReaderSession::new(
         &fixture.ereader,
-        &fixture.edevice,
+        &siros_verifier_core::mdoc::EcKey::P256(p256::ecdsa::VerifyingKey::from(
+            &fixture.edevice,
+        )),
         &fixture.transcript,
     )?;
     let Incoming::Data { plaintext, .. } = session.decrypt(&fixture.session_data)? else {
