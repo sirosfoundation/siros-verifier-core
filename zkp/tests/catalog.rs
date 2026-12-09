@@ -25,6 +25,8 @@ fn sha(bytes: &[u8]) -> String {
 fn entry(id: &str, plain: &[u8]) -> Entry {
     Entry {
         system_id: SYSTEM_LONGFELLOW.into(),
+        issuer_alg: siros_verifier_zkp::sigalg::SigAlg::Esp256,
+        device_alg: siros_verifier_zkp::sigalg::SigAlg::Esp256,
         config: CONFIG_KNOWN_OFFENDER_MATCHING_SSC.into(),
         hash_circuit_id: "aa11".into(),
         sig_circuit_id: "bb22".into(),
@@ -357,6 +359,8 @@ fn startup_prefetch_needs_no_catalog_at_verification_time() {
         allow: vec![CircuitConfig {
             system_id: entry.system_id.clone(),
             config: entry.config.clone(),
+            issuer_alg: "ESP256".into(),
+            device_alg: "ESP256".into(),
             hash_circuit_id: entry.hash_circuit_id.clone(),
             sig_circuit_id: entry.sig_circuit_id.clone(),
             block_enc_hash: entry.block_enc_hash,
@@ -382,6 +386,8 @@ fn local_files_still_bypass_the_catalog() {
     let entry = Entry {
         system_id: config.system_id,
         config: config.config,
+        issuer_alg: siros_verifier_zkp::sigalg::SigAlg::Esp256,
+        device_alg: siros_verifier_zkp::sigalg::SigAlg::Esp256,
         hash_circuit_id: config.hash_circuit_id,
         sig_circuit_id: config.sig_circuit_id,
         block_enc_hash: config.block_enc_hash,
@@ -401,6 +407,8 @@ fn local_files_still_bypass_the_catalog() {
 fn the_live_siros_nymauth_circuit_matches_the_native_test_vector() {
     let mut entry = Entry {
         system_id: SYSTEM_LONGFELLOW.into(),
+        issuer_alg: siros_verifier_zkp::sigalg::SigAlg::Esp256,
+        device_alg: siros_verifier_zkp::sigalg::SigAlg::Esp256,
         config: CONFIG_KNOWN_OFFENDER_MATCHING_SSC.into(),
         hash_circuit_id: "5f8c75ae5c3893ef6ab6a079628cb385ba85e95a85437d58570c455289d75729".into(),
         sig_circuit_id: "00513797c75b2eab1a9db75004977c15317d4e40c0db1d00674523431baa75cb".into(),
