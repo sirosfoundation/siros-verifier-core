@@ -54,6 +54,13 @@ pub struct SystemProfile {
     pub issuer_key_set_max: usize,
     /// Predicate functions the circuit can evaluate.
     pub supported_functions: Vec<String>,
+    /// The curve the circuits' arithmetic runs over (issue #121: the
+    /// curve check is catalog-driven, not fixed to P-256). The native
+    /// backends today run P-256 ("P-256" the default); a catalog that
+    /// declares another curve validates issuer keys against THAT curve
+    /// and fails closed at the backend boundary until a backend for it
+    /// exists.
+    pub curve: String,
 }
 
 impl SystemProfile {
@@ -63,6 +70,7 @@ impl SystemProfile {
             issuer_key_set_min: 1,
             issuer_key_set_max: 1,
             supported_functions: vec![crate::functions::FUNCTION_AGE_CHECK.to_owned()],
+            curve: "P-256".to_owned(),
         }
     }
 }
