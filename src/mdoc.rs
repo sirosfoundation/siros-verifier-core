@@ -51,7 +51,9 @@ pub struct MdocVerified {
     pub elements: BTreeMap<String, BTreeMap<String, Value>>,
     pub issuer: MdocIssuer,
     pub validity: Validity,
-    pub device_key: PublicKey,
+    /// The device key as verified (P-256 or P-384, issue #121) — the
+    /// curve the COSE `deviceKeyInfo` declared.
+    pub device_key: CurveKey,
 }
 
 pub enum DeviceKeyAuth<'a> {
@@ -265,7 +267,61 @@ pub(crate) fn verify_es256(key: &VerifyingKey, tbs: &[u8], sig: &[u8]) -> Result
         .map_err(|_| Error::Integrity("cose_signature".into()))
 }
 
-pub(crate) fn cose_key_p256(v: &Value) -> Result<PublicKey> {
+pub(crate) fn verify_es384(key: &p384::ecdsa::VerifyingKey, tbs: &[u8], sig: &[u8]) -> Result<()> {
+    use p384::ecdsa::signature::Verifier as _;
+    let sig = p384::ecdsa::Signature::from_slice(sig).map_err(|_| malformed("signature_length"))?;
+    key.verify(tbs, &sig)
+        .map_err(|_| Error::Integrity("cose_signature".into()))
+}
+
+/// A curve-typed verifying key (issue #121): the P-256 or P-384
+/// verifier the COSE alg names — `-7` (ES256) takes P-256, `-35`
+/// (ES384) takes P-384, and the mismatch refuses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CurveKey {
+    P256(VerifyingKey),
+    P384(p384::ecdsa::VerifyingKey),
+}
+
+impl CurveKey {
+    /// Verify under the key's own curve; the COSE alg was already
+    /// checked against the curve by the caller.
+    pub(crate) fn verify_cose(&self, tbs: &[u8], sig: &[u8]) -> Result<()> {
+        match self {
+            CurveKey::P256(key) => verify_es256(key, tbs, sig),
+            CurveKey::P384(key) => verify_es384(key, tbs, sig),
+        }
+    }
+
+    /// The curve the COSE alg (-7/-35) requires; None = an alg outside
+    /// the two this verifier accepts.
+    pub(crate) fn curve_for_alg(alg: i64) -> Option<bool> {
+        match alg {
+            -7 => Some(true),
+            -35 => Some(false),
+            _ => None,
+        }
+    }
+
+    /// The key's curve: true = P-256, false = P-384.
+    pub(crate) fn is_p256(&self) -> bool {
+        matches!(self, CurveKey::P256(_))
+    }
+
+    /// The alg-to-key check: -7 takes P-256, -35 takes P-384 —
+    /// anything else or a curve mismatch is a policy refusal.
+    pub(crate) fn check_alg(&self, alg: i64, what: &str) -> Result<()> {
+        let Some(wants_p256) = Self::curve_for_alg(alg) else {
+            return Err(policy(&format!("{what}_alg_not_es256_or_es384")));
+        };
+        if wants_p256 != self.is_p256() {
+            return Err(policy(&format!("{what}_alg_curve_mismatch")));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn cose_key(v: &Value) -> Result<CurveKey> {
     let Value::Map(m) = v else {
         return Err(malformed("cose_key_not_map"));
     };
@@ -281,27 +337,91 @@ pub(crate) fn cose_key_p256(v: &Value) -> Result<PublicKey> {
             _ => {}
         }
     }
-    if kty != Some(Value::Integer(2.into())) || crv != Some(Value::Integer(1.into())) {
-        return Err(policy("device_key_not_p256"));
+    if kty != Some(Value::Integer(2.into())) {
+        return Err(policy("device_key_not_ec2"));
     }
+    // COSE crv: 1 = P-256, 2 = P-384 (issue #121); the coordinate
+    // lengths follow the curve.
+    let crv_value = crv.ok_or_else(|| policy("device_key_curve_not_p256_or_p384"))?;
+    let p384_key = match crv_value {
+        Value::Integer(crv) if i64::try_from(crv) == Ok(1) => false,
+        Value::Integer(crv) if i64::try_from(crv) == Ok(2) => true,
+        _ => return Err(policy("device_key_curve_not_p256_or_p384")),
+    };
     let (Some(Value::Bytes(x)), Some(Value::Bytes(y))) = (x, y) else {
         return Err(malformed("cose_key_xy"));
     };
-    if x.len() != 32 || y.len() != 32 {
+    let coord = if p384_key { 48 } else { 32 };
+    if x.len() != coord || y.len() != coord {
         return Err(malformed("cose_key_xy_len"));
     }
     let mut sec1 = vec![4u8];
     sec1.extend(x);
     sec1.extend(y);
-    PublicKey::from_sec1_bytes(&sec1).map_err(|_| malformed("device_key_off_curve"))
+    if p384_key {
+        p384::PublicKey::from_sec1_bytes(&sec1)
+            .map_err(|_| malformed("device_key_off_curve"))
+            .map(CurveKey::from_p384)
+    } else {
+        PublicKey::from_sec1_bytes(&sec1)
+            .map_err(|_| malformed("device_key_off_curve"))
+            .map(CurveKey::from)
+    }
 }
 
-pub(crate) fn leaf_key(der: &[u8]) -> Result<VerifyingKey> {
+impl CurveKey {
+    pub(crate) fn from(key: PublicKey) -> Self {
+        CurveKey::P256(VerifyingKey::from(key))
+    }
+
+    pub(crate) fn from_p384(key: p384::PublicKey) -> Self {
+        CurveKey::P384(p384::ecdsa::VerifyingKey::from(key))
+    }
+
+    /// The device key for the deviceSignature verification; the MAC
+    /// (deviceMac) path stays P-256 (the ECDH agreement this
+    /// checklist leaves unchanged) — this returns the P-256 half when
+    /// the key is P-256, and None for a P-384 key on that path.
+    pub(crate) fn p256(&self) -> Option<&VerifyingKey> {
+        match self {
+            CurveKey::P256(key) => Some(key),
+            CurveKey::P384(_) => None,
+        }
+    }
+}
+
+/// Whether a DER certificate's SPKI names the P-384 curve (issue
+/// #121): the leaf decides which signature arm a consumer routes.
+/// A parse failure is not P-384 — the signature check catches the
+/// mismatch downstream.
+pub fn leaf_is_p384(der: &[u8]) -> bool {
+    use x509_cert::der::oid::ObjectIdentifier;
+    const SECP384R1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.132.0.34");
+    let Ok(cert) = x509_cert::Certificate::from_der(der) else {
+        return false;
+    };
+    cert.tbs_certificate
+        .subject_public_key_info
+        .algorithm
+        .parameters
+        .as_ref()
+        .and_then(|p| p.decode_as::<ObjectIdentifier>().ok())
+        .is_some_and(|curve| curve == SECP384R1)
+}
+
+pub(crate) fn leaf_key(der: &[u8]) -> Result<CurveKey> {
     let cert = x509_cert::Certificate::from_der(der).map_err(|_| malformed("x5chain_cert"))?;
     let spki = cert.tbs_certificate.subject_public_key_info;
     spki.to_der().map_err(|_| malformed("x5chain_spki"))?;
-    VerifyingKey::from_sec1_bytes(spki.subject_public_key.raw_bytes())
-        .map_err(|_| policy("issuer_key_not_p256"))
+    // The leaf may be P-256 or P-384 (issue #121): try the SPKI
+    // against both curves — the parse selects.
+    let raw = spki.subject_public_key.raw_bytes();
+    if let Ok(key) = VerifyingKey::from_sec1_bytes(raw) {
+        return Ok(CurveKey::P256(key));
+    }
+    p384::ecdsa::VerifyingKey::from_sec1_bytes(raw)
+        .map(CurveKey::P384)
+        .map_err(|_| policy("issuer_key_not_p256_or_p384"))
 }
 
 fn x5chain(unprotected: &Value) -> Result<Vec<Vec<u8>>> {
@@ -373,14 +493,14 @@ fn verify_document(doc: &Value, p: &Params) -> Result<MdocVerified> {
         return Err(malformed("issuer_auth_shape"));
     }
     let protected = as_bytes(&ia[0])?;
-    if protected_alg(protected)?.alg != -7 {
-        return Err(policy("issuer_alg_not_es256"));
-    }
+    // Issue #121: -7 (ES256, P-256) or -35 (ES384, P-384) — the curve
+    // must match the leaf's.
+    let alg = protected_alg(protected)?.alg;
     let chain = x5chain(&ia[1])?;
     let payload = as_bytes(&ia[2])?;
     let key = leaf_key(&chain[0])?;
-    verify_es256(
-        &key,
+    key.check_alg(alg, "issuer")?;
+    key.verify_cose(
         &sig_structure("Signature1", protected, payload),
         as_bytes(&ia[3])?,
     )?;
@@ -423,7 +543,7 @@ fn verify_document(doc: &Value, p: &Params) -> Result<MdocVerified> {
         return Err(policy("expired"));
     }
     let dki = text_map(get(&mso, "deviceKeyInfo")?)?;
-    let device_key = cose_key_p256(get(&dki, "deviceKey")?)?;
+    let device_key = cose_key(get(&dki, "deviceKey")?)?;
 
     // --- element digests
     let value_digests = text_map(get(&mso, "valueDigests")?)?;
@@ -502,12 +622,11 @@ fn verify_document(doc: &Value, p: &Params) -> Result<MdocVerified> {
             }
             empty_map(&a[1])?;
             let prot = as_bytes(&a[0])?;
-            if protected_alg(prot)?.alg != -7 {
-                return Err(policy("device_alg_not_es256"));
-            }
-            let vk = VerifyingKey::from(&device_key);
-            verify_es256(
-                &vk,
+            // Issue #121: -7 (ES256, P-256) or -35 (ES384, P-384) —
+            // the curve must match the device key's.
+            let alg = protected_alg(prot)?.alg;
+            device_key.check_alg(alg, "device")?;
+            device_key.verify_cose(
                 &sig_structure("Signature1", prot, &da_bytes),
                 as_bytes(&a[3])?,
             )?;
@@ -525,7 +644,13 @@ fn verify_document(doc: &Value, p: &Params) -> Result<MdocVerified> {
             if protected_alg(prot)?.alg != 5 {
                 return Err(policy("device_mac_alg_not_hmac256"));
             }
-            let z = diffie_hellman(ereader.to_nonzero_scalar(), device_key.as_affine());
+            // The MAC path's ECDH agreement stays P-256 (issue #121
+            // accepts P-384 device keys for deviceSignature only — the
+            // ReaderAuth/MAC posture is dedicated P-256).
+            let device_key_p256 = device_key
+                .p256()
+                .ok_or_else(|| policy("device_mac_requires_p256_device_key"))?;
+            let z = diffie_hellman(ereader.to_nonzero_scalar(), device_key_p256.as_affine());
             let salt = Sha256::digest(p.session_transcript_bytes);
             let hk = Hkdf::<Sha256>::new(Some(&salt), z.raw_secret_bytes());
             let mut k = zeroize::Zeroizing::new([0u8; 32]);

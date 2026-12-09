@@ -305,13 +305,17 @@ fn signature_only_mode_rejects_mac_and_vice_versa() {
 }
 
 #[test]
-fn rejects_issuer_alg_other_than_es256() {
+fn rejects_issuer_alg_curve_mismatch() {
+    // Issue #121: -35 (ES384) is now accepted — but the COSE alg must
+    // match the leaf's curve, and the fixture's leaf is P-256: the
+    // mismatch refuses with the curve code, never a signature-verify
+    // chance.
     rejects(
         Spec {
             issuer_alg: -35,
             ..Default::default()
         },
-        "issuer_alg_not_es256",
+        "issuer_alg_curve_mismatch",
     );
 }
 #[test]

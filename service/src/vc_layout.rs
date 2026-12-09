@@ -988,6 +988,11 @@ fn emit_oidc_frontend(
         report.mapped("verifier.key_config.private_key_path -> frontend.config.signing_key_path");
     }
     config.insert(
+        // Issue #121: the translated layout keeps the request object's
+        // signing algorithm configurable — ES256 the default (the
+        // dedicated posture), ES384 when the deployment's key is
+        // P-384; the backend's startup check refuses a mismatched
+        // key/algorithm pair either way.
         "signing_algorithm".into(),
         toml::Value::String("ES256".into()),
     );

@@ -296,7 +296,9 @@ fn issuer_signature_and_header_checks() {
     ));
 
     // alg none and a disallowed alg are refused before any key use
-    for alg in ["none", "HS256", "ES384"] {
+    // (issue #121: ES384 is no longer disallowed — it verifies under
+    // the same key-resolution path, the curve coming from the JWK)
+    for alg in ["none", "HS256"] {
         let hdr = jose_rs::base64url::encode(
             format!(r#"{{"alg":"{alg}","typ":"dc+sd-jwt"}}"#).as_bytes(),
         );

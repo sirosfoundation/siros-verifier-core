@@ -67,10 +67,21 @@ pub struct RequestedNamespace {
 }
 
 /// Host-backed ReaderAuth key. The callback receives the exact COSE signing
-/// input and must return a raw P-256 `r || s` signature.
+/// input and must return a raw signature over it — P-256 `r || s` under the
+/// `sign_es256` callback (the dedicated ReaderAuth posture, AGENTS: preserved),
+/// or P-384 under `sign_es384` when the host's reader key is P-384 (issue
+/// #121). The certificate chain decides which curve the verifier expects;
+/// a mismatched callback result refuses at the signature check.
 #[uniffi::export(with_foreign)]
 pub trait ReaderAuthSigner: Send + Sync {
     fn sign_es256(&self, data: Vec<u8>) -> Result<Vec<u8>, FfiError>;
+    fn sign_es384(&self, data: Vec<u8>) -> Result<Vec<u8>, FfiError> {
+        let _ = data;
+        Err(FfiError::Rejected {
+            code: "crypto".into(),
+            detail: "this host does not provide ES384 reader auth".into(),
+        })
+    }
 }
 
 #[derive(uniffi::Object)]
@@ -184,6 +195,14 @@ impl RequestPolicy {
     }
 }
 
+/// Whether a DER certificate's SPKI names the P-384 curve (issue
+/// #121's callback routing: the leaf decides which ReaderAuth arm
+/// signs). A parse failure is not P-384 — the signature check
+/// catches the mismatch downstream.
+fn leaf_is_p384(der: &[u8]) -> bool {
+    siros_verifier_core::mdoc::leaf_is_p384(der)
+}
+
 struct CallbackSigner(Arc<dyn ReaderAuthSigner>);
 
 impl Signer for CallbackSigner {
@@ -194,6 +213,23 @@ impl Signer for CallbackSigner {
     fn sign(&self, data: &[u8]) -> kryptering::Result<Vec<u8>> {
         self.0
             .sign_es256(data.to_vec())
+            .map_err(|error| kryptering::Error::Crypto(error.to_string()))
+    }
+}
+
+/// The ES384 ReaderAuth callback adapter (issue #121): a host whose
+/// reader key is P-384 provides `sign_es384`; the signer reports the
+/// ES384 algorithm and routes the callback accordingly.
+struct CallbackSigner384(Arc<dyn ReaderAuthSigner>);
+
+impl Signer for CallbackSigner384 {
+    fn algorithm(&self) -> SignatureAlgorithm {
+        SignatureAlgorithm::Ecdsa(EcCurve::P384, HashAlgorithm::Sha384)
+    }
+
+    fn sign(&self, data: &[u8]) -> kryptering::Result<Vec<u8>> {
+        self.0
+            .sign_es384(data.to_vec())
             .map_err(|error| kryptering::Error::Crypto(error.to_string()))
     }
 }
@@ -247,13 +283,21 @@ impl Reader {
             .expect("session lock")
             .transcript_bytes()
             .to_vec();
-        let signers: Vec<Option<CallbackSigner>> = documents
+        let signers: Vec<Option<std::sync::Arc<dyn kryptering::Signer>>> = documents
             .iter()
             .map(|document| {
-                document
-                    .reader_auth
-                    .as_ref()
-                    .map(|auth| CallbackSigner(auth.signer.clone()))
+                let auth = document.reader_auth.as_ref()?;
+                // Issue #121: the leaf's curve picks the callback arm —
+                // a P-384 leaf signs through `sign_es384`, a P-256 leaf
+                // through the dedicated `sign_es256` posture.
+                let leaf = auth.x5c_der.first()?;
+                if crate::leaf_is_p384(leaf) {
+                    Some(Arc::new(CallbackSigner384(auth.signer.clone()))
+                        as Arc<dyn kryptering::Signer>)
+                } else {
+                    Some(Arc::new(CallbackSigner(auth.signer.clone()))
+                        as Arc<dyn kryptering::Signer>)
+                }
             })
             .collect();
         let documents: Vec<CoreDocument<'_>> = documents
@@ -283,7 +327,7 @@ impl Reader {
                 request_info: vec![],
                 reader_auth: match (&document.reader_auth, signer) {
                     (Some(auth), Some(signer)) => Some(ReaderAuthParams {
-                        signer,
+                        signer: signer.as_ref(),
                         x5c_der: &auth.x5c_der,
                     }),
                     (None, None) => None,

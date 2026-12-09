@@ -357,7 +357,10 @@ impl ReaderHandshake {
         let Value::Bytes(key_bytes) = &**inner else {
             return Err(Error::Malformed("device_key_not_bytes".into()));
         };
-        let edevice = crate::mdoc::cose_key_p256(&parse_exact(key_bytes, "device_key_cbor")?)?;
+        let edevice = crate::mdoc::cose_key(&parse_exact(key_bytes, "device_key_cbor")?)?
+            .p256()
+            .ok_or_else(|| Error::Policy("device_mac_requires_p256_device_key".into()))?
+            .to_owned();
         validate_handover_cbor(handover)?;
 
         let mut st = vec![0x83];
@@ -371,6 +374,9 @@ impl ReaderHandshake {
         ))?);
         st.extend_from_slice(handover);
         let transcript = to_cbor(&Value::Tag(24, Box::new(Value::Bytes(st))))?;
+        // The reader-session ECDH counterpart is the device key's
+        // P-256 half (issue #121: the MAC path is dedicated P-256).
+        let edevice = p256::PublicKey::from(edevice);
         ReaderSession::new(&self.sk, &edevice, &transcript)
     }
 }

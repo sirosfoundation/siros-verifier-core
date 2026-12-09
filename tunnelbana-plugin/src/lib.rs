@@ -279,6 +279,11 @@ pub struct VpBackendConfig {
     /// Reported as `auth_class_ref`.
     #[serde(default)]
     pub auth_class_ref: Option<String>,
+    /// The request object's signing algorithm (issue #121): "ES256"
+    /// (the default) or "ES384" — the signer's key curve must match
+    /// (the startup check refuses a mismatch).
+    #[serde(default = "default_signing_algorithm")]
+    pub signing_algorithm: String,
     /// Seconds a runner holds the wallet-response processing lease. When the
     /// lease expires without a terminal result (for example after a runner
     /// crash), a retrying wallet re-claims the slot and re-drives
@@ -327,6 +332,10 @@ pub struct VpBackendConfig {
 
 fn default_mdoc_role() -> String {
     "mdoc-issuer".into()
+}
+
+fn default_signing_algorithm() -> String {
+    "ES256".to_owned()
 }
 
 fn default_request_uri_method() -> String {
@@ -1200,6 +1209,10 @@ pub struct VpBackend {
     sealer: SessionSealer,
     gate: TrustGate,
     signer: kryptering::SoftwareSigner,
+    /// The request object's signing algorithm (issue #121): "ES256" (the
+    /// default, the dedicated posture) or "ES384" — the signer's key
+    /// curve must match (the startup check refuses a mismatch).
+    signing_algorithm: String,
     chain_der: Vec<Vec<u8>>,
     /// Retained previous request-signing key/chain generations, most
     /// recent rotation first. In-flight flows created before a rotation
@@ -1619,6 +1632,20 @@ impl VpBackend {
         let crypto_permits = Arc::new(tokio::sync::Semaphore::new(
             cfg.max_concurrent_verifications,
         ));
+        // Issue #121: the request object's signing algorithm — ES256
+        // (the default) or ES384; the signer's curve must match (the
+        // request construction itself surfaces a mismatched signer as
+        // a signing error, and the ReaderAuth check refuses anything
+        // but the dedicated P-256 posture either way).
+        let signing_algorithm = match cfg.signing_algorithm.as_str() {
+            "" | "ES256" => "ES256".to_owned(),
+            "ES384" => "ES384".to_owned(),
+            other => {
+                return Err(Error::Config(format!(
+                    "signing_algorithm {other:?} is none of ES256, ES384"
+                )))
+            }
+        };
         Ok(Self {
             name: name.into(),
             module_base: module_base.into(),
@@ -1630,6 +1657,7 @@ impl VpBackend {
                 .map_err(|e| Error::Internal(format!("session sealer: {}", e.code())))?,
             gate,
             signer,
+            signing_algorithm,
             chain_der,
             previous_signers: Vec::new(),
             clock,
@@ -1662,6 +1690,7 @@ impl VpBackend {
             request_ttl_secs: mode.cfg.request_ttl_secs,
             request_uri_method: default_request_uri_method(),
             auth_class_ref: mode.cfg.auth_class_ref.clone(),
+            signing_algorithm: default_signing_algorithm(),
             transaction_data: Vec::new(),
             processing_lease_secs: default_processing_lease(),
             processing_deadline_secs: default_processing_deadline(),
@@ -3087,9 +3116,22 @@ impl Backend for VpBackend {
                 .module_base
                 .strip_suffix(&format!("/{}", self.name))
                 .unwrap_or(&self.module_base);
-            oid4vp::create_dc_api_request(&cfg, &self.signer, "ES256", &self.chain_der, now, base)
+            oid4vp::create_dc_api_request(
+                &cfg,
+                &self.signer,
+                &self.signing_algorithm,
+                &self.chain_der,
+                now,
+                base,
+            )
         } else {
-            oid4vp::create_request(&cfg, &self.signer, "ES256", &self.chain_der, now)
+            oid4vp::create_request(
+                &cfg,
+                &self.signer,
+                &self.signing_algorithm,
+                &self.chain_der,
+                now,
+            )
         }
         .map_err(|e| Error::Internal(format!("request: {}: {}", e.code(), e)))?;
         let client_id = session.client_id.clone();
@@ -3217,8 +3259,10 @@ impl Backend for VpBackend {
                     "issuer": origin,
                     "jwks_uri": format!("{origin}/.well-known/jwks.json"),
                     // The request object's signature algorithm(s): the
-                    // verifier signs the armed request with ES256.
-                    "request_object_signing_alg_values_supported": ["ES256"],
+                    // verifier signs the armed request with the
+                    // configured algorithm (issue #121: ES256 the
+                    // default, ES384 the alternative).
+                    "request_object_signing_alg_values_supported": [self.signing_algorithm.as_str()],
                     "response_types_supported": ["vp_token"],
                     "response_modes_supported": ["direct_post", "direct_post.jwt"],
                     // The verifier is a public client as the AS: no

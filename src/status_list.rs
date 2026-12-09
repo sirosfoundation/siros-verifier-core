@@ -110,7 +110,9 @@ fn header(token: &str) -> Result<JoseHeader> {
     }
     let header =
         jws::decode_header(token).map_err(|e| malformed(format!("status_list_header: {e}")))?;
-    if header.alg != "ES256" {
+    // Issue #121: ES256 or ES384 status lists — the signer key's curve
+    // drives the verification.
+    if !matches!(header.alg.as_str(), "ES256" | "ES384") {
         return Err(policy("status_list_alg"));
     }
     if header.typ.as_deref() != Some("statuslist+jwt") {
@@ -193,9 +195,10 @@ pub fn verify_token(
 /// The CWT form's protected-header typ (draft-ietf-oauth-status-list -21
 /// §5.2): the FULL media type — `application/statuslist+cwt`, label 16.
 const CWT_TYP: &str = "application/statuslist+cwt";
-/// COSE algorithm ES256 (RFC 9053 §2) — the one alg the JWT side accepts,
-/// the one alg this side accepts.
+/// COSE algorithms (RFC 9053 §2) — the algs the JWT side accepts, the
+/// algs this side accepts (issue #121): ES256 (-7) and ES384 (-35).
 const COSE_ES256: i64 = -7;
+const COSE_ES384: i64 = -35;
 
 /// Verify a `statuslist+cwt` (draft-ietf-oauth-status-list **-21** §5.2)
 /// against the URI the credential referenced and return its claims and
@@ -245,7 +248,10 @@ pub fn verify_token_cwt(
                 _ => None,
             })
     };
-    if int_label(&protected, 1) != Some(COSE_ES256) {
+    let alg = int_label(&protected, 1).ok_or_else(|| policy("status_list_alg"))?;
+    // Issue #121: -7 (ES256) or -35 (ES384) — the signer key's curve
+    // drives the verification below.
+    if !matches!(alg, COSE_ES256 | COSE_ES384) {
         return Err(policy("status_list_alg"));
     }
     let typ_ok = protected.iter().any(|(k, v)| {
@@ -276,15 +282,18 @@ pub fn verify_token_cwt(
     };
     let kid = kid_text(unprotected_entries).or_else(|| kid_text(Some(&protected.clone())));
 
-    // The signature: ES256 over the Sig_structure — the same construction
-    // mdoc's COSE rides.
+    // The signature: ES256 or ES384 over the Sig_structure — the same
+    // construction mdoc's COSE rides; the key's curve must match the
+    // declared alg (-7 takes P-256, -35 takes P-384) — the mismatch is
+    // a policy refusal, never a signature-verify chance.
     let verifying = verifying_key(key)?;
-    crate::mdoc::verify_es256(
-        &verifying,
-        &crate::mdoc::sig_structure("Signature1", &protected_bytes, &payload),
-        &signature_bytes,
-    )
-    .map_err(|e| integrity(format!("status list signature: {e}")))?;
+    verifying.check_alg(alg, "status_list")?;
+    verifying
+        .verify_cose(
+            &crate::mdoc::sig_structure("Signature1", &protected_bytes, &payload),
+            &signature_bytes,
+        )
+        .map_err(|e| integrity(format!("status list signature: {e}")))?;
 
     // The claims (§5.2 labels) → the SAME JSON shape verify_token produces,
     // so status_at consumes both forms unchanged.
@@ -428,7 +437,10 @@ fn parse_cwt_parts(cwt: &[u8]) -> Result<CoseSign1Parts> {
     ))
 }
 
-fn verifying_key(key: &Jwk) -> Result<p256::ecdsa::VerifyingKey> {
+/// The status-list signer's curve-typed verifying key (issue #121):
+/// the JWK's `crv` (P-256 or P-384) selects the curve; a `crv`-less
+/// JWK is tried against both (the coordinate length distinguishes).
+fn verifying_key(key: &Jwk) -> Result<crate::mdoc::CurveKey> {
     let x = crate::b64u_decode(
         key.x
             .as_deref()
@@ -444,8 +456,15 @@ fn verifying_key(key: &Jwk) -> Result<p256::ecdsa::VerifyingKey> {
     let mut uncompressed = vec![0x04u8];
     uncompressed.extend_from_slice(&x);
     uncompressed.extend_from_slice(&y);
-    p256::ecdsa::VerifyingKey::from_sec1_bytes(&uncompressed)
-        .map_err(|e| integrity(format!("status list cwt key: {e}")))
+    match key.crv.as_deref() {
+        Some("P-384") => p384::ecdsa::VerifyingKey::from_sec1_bytes(&uncompressed)
+            .map(crate::mdoc::CurveKey::P384)
+            .map_err(|e| integrity(format!("status list cwt key: {e}"))),
+        Some("P-256") | None => p256::ecdsa::VerifyingKey::from_sec1_bytes(&uncompressed)
+            .map(crate::mdoc::CurveKey::P256)
+            .map_err(|e| integrity(format!("status list cwt key: {e}"))),
+        Some(other) => Err(policy(format!("status_list_key_curve_{other}"))),
+    }
 }
 
 fn bits(value: &Value) -> Result<usize> {

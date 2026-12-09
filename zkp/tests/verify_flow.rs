@@ -294,7 +294,10 @@ fn an_untrusted_issuer_is_refused_and_a_wrong_curve_key_is_named() {
         code(run(&f, &dc_channel(), None, &tok, &untrusted)),
         ISSUER_NOT_TRUSTED
     );
-    // trusted, but a P-384 key: the circuit takes P-256 and nothing else
+    // trusted, but a P-384 key: the catalog declares P-256 (the
+    // profile's curve — issue #121 made the check catalog-driven), and
+    // the native backends' arithmetic runs over P-256 only — the wrong
+    // curve refuses, the code stable.
     let p384 = cert("issuer384.example", (2035, 1, 1), true);
     let p = f.present(
         &f.statement,

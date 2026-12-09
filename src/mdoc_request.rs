@@ -10,10 +10,15 @@ use ciborium::Value;
 use kryptering::{EcCurve, HashAlgorithm, SignatureAlgorithm, Signer};
 
 use crate::error::policy;
-use crate::mdoc::{enc, leaf_key, parse, sig_structure, tag24, verify_es256};
+use crate::mdoc::{enc, leaf_key, parse, sig_structure, tag24};
 use crate::{Error, Result};
 
 const ES256_PROTECTED: &[u8] = &[0xa1, 0x01, 0x26];
+/// COSE protected `{1: -35}` (alg ES384, issue #121): the ReaderAuth
+/// ES384 arm's protected header — the same one-byte-CBOR shape as
+/// ES256's `{1: -7}` (`a1 01 26`), with -35 (CBOR major 1, value 34
+/// → `0x22`).
+const ES384_PROTECTED: &[u8] = &[0xa1, 0x01, 0x22];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestedElement {
@@ -123,11 +128,21 @@ fn reader_auth(
     items_request_bytes: &[u8],
     params: &ReaderAuthParams<'_>,
 ) -> Result<Value> {
-    if params.signer.algorithm()
-        != (SignatureAlgorithm::Ecdsa(EcCurve::P256, HashAlgorithm::Sha256))
-    {
-        return Err(policy("reader_auth_algorithm"));
-    }
+    // Issue #121: ReaderAuth signs ES256 (P-256, the dedicated posture)
+    // or ES384 (P-384) — the signer's algorithm selects the protected
+    // header, and the leaf's curve must match (the verify_cose check
+    // below catches a mismatched key and certificate without making a
+    // trust decision).
+    let (protected, alg_name) = match params.signer.algorithm() {
+        SignatureAlgorithm::Ecdsa(EcCurve::P256, HashAlgorithm::Sha256) => {
+            (ES256_PROTECTED, "ES256")
+        }
+        SignatureAlgorithm::Ecdsa(EcCurve::P384, HashAlgorithm::Sha384) => {
+            (ES384_PROTECTED, "ES384")
+        }
+        _ => return Err(policy("reader_auth_algorithm")),
+    };
+    let _ = alg_name;
     let Some((leaf, _)) = params.x5c_der.split_first() else {
         return Err(policy("reader_auth_empty_chain"));
     };
@@ -142,14 +157,14 @@ fn reader_auth(
     authentication.extend_from_slice(transcript);
     authentication.extend_from_slice(items_request_bytes);
     let authentication_bytes = enc(&Value::Tag(24, Box::new(Value::Bytes(authentication))));
-    let signing_input = sig_structure("Signature1", ES256_PROTECTED, &authentication_bytes);
+    let signing_input = sig_structure("Signature1", protected, &authentication_bytes);
     let signature = params
         .signer
         .sign(&signing_input)
         .map_err(|error| Error::Crypto(format!("reader_auth_signer: {error}")))?;
 
     // Catch a mismatched key and certificate without making a trust decision.
-    verify_es256(&leaf_key(leaf)?, &signing_input, &signature)?;
+    leaf_key(leaf)?.verify_cose(&signing_input, &signature)?;
 
     let chain = if params.x5c_der.len() == 1 {
         Value::Bytes(leaf.clone())
@@ -163,7 +178,7 @@ fn reader_auth(
         )
     };
     Ok(Value::Array(vec![
-        Value::Bytes(ES256_PROTECTED.to_vec()),
+        Value::Bytes(protected.to_vec()),
         Value::Map(vec![(Value::Integer(33.into()), chain)]),
         Value::Null,
         Value::Bytes(signature),

@@ -351,25 +351,36 @@ impl Pending {
         // The trust layer vouches for the keys before any of them is looked at.
         let usable = issuer_set::decide(v.policy.issuer_set, &item.members, answers, self.now)
             .map_err(|e| ZkpError::refused(ISSUER_NOT_TRUSTED, e.to_string()))?;
+        let profile = v.backends.profile(&p.system_id)?;
         let mut keys = Vec::with_capacity(usable.len());
         for &i in &usable {
-            keys.push(item.members[i].p256_key().map_err(|e| match e {
-                KeyError::NotEcdsa => ZkpError::refused(
-                    ISSUER_KEY_NOT_ECDSA,
-                    "the issuer certificate does not hold an elliptic-curve key",
-                ),
-                KeyError::WrongCurve(c) => ZkpError::refused(
-                    ISSUER_KEY_WRONG_CURVE,
-                    format!("the issuer key is on curve {c}, and the circuit takes P-256"),
-                ),
-                KeyError::Malformed => ZkpError::refused(
-                    ISSUER_KEY_NOT_A_CERTIFICATE,
-                    "the issuer key does not parse",
-                ),
-            })?);
+            // Issue #121: the curve check is catalog-driven — the
+            // profile's declared curve (the arithmetic the circuit
+            // runs over) decides which keys may feed it, never a
+            // hardcoded P-256.
+            keys.push(
+                item.members[i]
+                    .key_for_curve(&profile.curve)
+                    .map_err(|e| match e {
+                        KeyError::NotEcdsa => ZkpError::refused(
+                            ISSUER_KEY_NOT_ECDSA,
+                            "the issuer certificate does not hold an elliptic-curve key",
+                        ),
+                        KeyError::WrongCurve(c) => ZkpError::refused(
+                            ISSUER_KEY_WRONG_CURVE,
+                            format!(
+                                "the issuer key is on curve {c}, and the circuit takes {}",
+                                profile.curve
+                            ),
+                        ),
+                        KeyError::Malformed => ZkpError::refused(
+                            ISSUER_KEY_NOT_A_CERTIFICATE,
+                            "the issuer key does not parse",
+                        ),
+                    })?,
+            );
         }
 
-        let profile = v.backends.profile(&p.system_id)?;
         let inputs = self.circuit_inputs()?;
 
         let mut pseudonyms = BTreeMap::new();
@@ -412,8 +423,22 @@ impl Pending {
             let mut mismatch = 0usize;
             let mut verified: Option<(Vec<u8>, &p256::PublicKey)> = None;
             for key in &keys {
+                // The native backends run P-256 arithmetic (issue #121's
+                // catalog-driven curve check validates the keys above;
+                // a catalog declaring another curve fails closed HERE —
+                // no backend for it exists in this build, and a silent
+                // cross-curve conversion would corrupt the arithmetic).
+                let issuer_set::DeclaredCurveKey::P256(issuer_key) = key else {
+                    return Err(ZkpError::refused(
+                        ISSUER_KEY_WRONG_CURVE,
+                        format!(
+                            "the circuit declares {} and this build has no backend for it",
+                            profile.curve
+                        ),
+                    ));
+                };
                 let req = Request {
-                    issuer_key: *key,
+                    issuer_key: *issuer_key,
                     now: item.proof_time_secs,
                     inputs: inputs.clone(),
                     supported_functions: profile.supported_functions.clone(),
@@ -426,7 +451,7 @@ impl Pending {
                 })?;
                 match backend.verify(&req, claimed, &p.proof) {
                     Ok(revealed) => {
-                        verified = Some((revealed, key));
+                        verified = Some((revealed, issuer_key));
                         break;
                     }
                     Err(BackendError::PseudonymMismatch) => mismatch += 1,

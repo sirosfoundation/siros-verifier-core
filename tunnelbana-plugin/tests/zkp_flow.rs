@@ -293,6 +293,7 @@ fn build_full(
         request_uri_method: "get".into(),
         transaction_data: Vec::new(),
         auth_class_ref: cfg.auth_class_ref.clone(),
+        signing_algorithm: Default::default(),
         processing_lease_secs: limits.0,
         processing_deadline_secs: limits.1,
         max_concurrent_verifications: limits.2,

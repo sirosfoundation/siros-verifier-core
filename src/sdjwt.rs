@@ -366,7 +366,10 @@ impl<'a> VerifyParams<'a> {
         Self {
             now,
             leeway_secs: 60,
-            allowed_algs: &["ES256"],
+            // ES256 and ES384 (issue #121, wallet-core #270): the
+            // JWK's own curve drives the verification — the list gates
+            // the alg only.
+            allowed_algs: &["ES256", "ES384"],
             allow_legacy_typ: false,
             holder_binding,
         }
