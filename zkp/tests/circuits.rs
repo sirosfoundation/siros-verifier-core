@@ -17,6 +17,8 @@ fn longfellow() -> CircuitConfig {
     CircuitConfig {
         system_id: SYSTEM_LONGFELLOW.into(),
         config: CONFIG_KNOWN_OFFENDER_MATCHING_SSC.into(),
+        issuer_alg: "ESP256".into(),
+        device_alg: "ESP256".into(),
         hash_circuit_id: "aa11".into(),
         sig_circuit_id: "bb22".into(),
         block_enc_hash: 4,
@@ -58,8 +60,8 @@ fn a_valid_allowlist_resolves_and_lists_sorted() {
     assert_eq!(
         a.allowed(),
         vec![
-            format!("{SYSTEM_LONGFELLOW} {CONFIG_KNOWN_OFFENDER_MATCHING_SSC}"),
-            format!("{SYSTEM_VEGA} {CONFIG_KNOWN_OFFENDER_MATCHING_SSC}"),
+            format!("{SYSTEM_LONGFELLOW} {CONFIG_KNOWN_OFFENDER_MATCHING_SSC} ESP256/ESP256"),
+            format!("{SYSTEM_VEGA} {CONFIG_KNOWN_OFFENDER_MATCHING_SSC} ESP256/ESP256"),
         ]
     );
     assert_eq!(
@@ -349,4 +351,86 @@ fn an_allowed_system_with_no_registered_backend_is_found_at_startup() {
         },
     );
     assert!(r.is_err());
+}
+
+#[test]
+fn an_unknown_algorithm_id_refuses_at_load() {
+    // The polymorphic names are the catalog's refusals; a configuration
+    // naming them (or a curve name) never resolves.
+    for bad in ["ES256", "-7", "P-256", "ESP512"] {
+        let mut e = longfellow();
+        e.issuer_alg = bad.into();
+        let err = Allowlist::new(&cfg(vec![e])).unwrap_err();
+        assert!(err.to_string().contains("fully-specified"), "{bad}: {err}");
+    }
+}
+
+#[test]
+fn a_mixed_curve_pair_refuses_with_the_entry_named() {
+    // issuerAlg ESP256 with deviceAlg ESP384 (or vice versa): the
+    // native-vs-emulate question is unsettled, so a mixed pair is
+    // refused rather than a side being picked.
+    let mut e = longfellow();
+    e.device_alg = "ESP384".into();
+    let err = Allowlist::new(&cfg(vec![e])).unwrap_err();
+    assert!(err.to_string().contains("different curves"), "{}", err);
+}
+
+#[test]
+fn p256_and_p384_builds_run_side_by_side() {
+    // go-zk-circuits #48: two builds for one system and configuration,
+    // differing only in algorithms, coexist — the pair is the identity.
+    let mut p384 = longfellow();
+    p384.issuer_alg = "ESP384".into();
+    p384.device_alg = "ESP384".into();
+    p384.artifact_sha256 = "c".repeat(64);
+    p384.artifact_bytes += 1;
+    let a = Allowlist::new(&cfg(vec![longfellow(), p384])).unwrap();
+    assert_eq!(a.allowed().len(), 2);
+    // The unambiguous single-pair lookup still works; the ambiguous one
+    // requires the caller to name the algorithms.
+    let single = Allowlist::new(&cfg(vec![longfellow()])).unwrap();
+    assert!(single
+        .entry(SYSTEM_LONGFELLOW, CONFIG_KNOWN_OFFENDER_MATCHING_SSC)
+        .is_ok());
+    assert!(a
+        .entry(SYSTEM_LONGFELLOW, CONFIG_KNOWN_OFFENDER_MATCHING_SSC)
+        .is_err());
+    let e = a
+        .entry_for(
+            SYSTEM_LONGFELLOW,
+            CONFIG_KNOWN_OFFENDER_MATCHING_SSC,
+            siros_verifier_zkp::sigalg::SigAlg::Esp384,
+            siros_verifier_zkp::sigalg::SigAlg::Esp384,
+        )
+        .unwrap();
+    assert_eq!(e.issuer_alg.id(), "ESP384");
+}
+
+#[test]
+fn absent_algorithms_default_to_esp256() {
+    // A pre-algs allowlist entry (no issuerAlg/deviceAlg in the config
+    // at all) keeps working: the serde default fills ESP256 — the
+    // transition rule every consumer agreed to.
+    let e = longfellow();
+    let value = serde_json::json!({
+        "system_id": e.system_id,
+        "config": e.config,
+        "hash_circuit_id": e.hash_circuit_id,
+        "sig_circuit_id": e.sig_circuit_id,
+        "block_enc_hash": e.block_enc_hash,
+        "block_enc_sig": e.block_enc_sig,
+        "artifact_path": e.artifact_path,
+        "artifact_id": e.artifact_id,
+        "artifact_sha256": e.artifact_sha256,
+        "artifact_bytes": e.artifact_bytes,
+    });
+    let e: CircuitConfig = serde_json::from_value(value).unwrap();
+    let a = Allowlist::new(&cfg(vec![e])).unwrap();
+    assert_eq!(
+        a.allowed(),
+        vec![format!(
+            "{SYSTEM_LONGFELLOW} {CONFIG_KNOWN_OFFENDER_MATCHING_SSC} ESP256/ESP256"
+        )]
+    );
 }

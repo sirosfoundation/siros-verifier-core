@@ -15,6 +15,8 @@ fn circuit_entry(config: &str) -> Entry {
     Entry {
         system_id: SYSTEM_VEGA.into(),
         config: config.into(),
+        issuer_alg: siros_verifier_zkp::sigalg::SigAlg::Esp256,
+        device_alg: siros_verifier_zkp::sigalg::SigAlg::Esp256,
         hash_circuit_id: String::new(),
         sig_circuit_id: String::new(),
         block_enc_hash: 0,

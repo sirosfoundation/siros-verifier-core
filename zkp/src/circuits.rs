@@ -18,11 +18,24 @@ use crate::nym_auth::{
 use crate::refusal::{ZkpError, ZkpResult};
 
 /// One allowlist entry as configured.
+fn default_alg() -> String {
+    "ESP256".to_owned()
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CircuitConfig {
     pub system_id: String,
     pub config: String,
+    /// The issuer and device signature algorithms the circuit proves,
+    /// as fully-specified ids (RFC 9864; go-zk-circuits #49). The
+    /// catalog carries them top-level on every entry; an allowlist
+    /// that predates the fields defaults to ESP256/ESP256 — the
+    /// transition rule every consumer agreed to.
+    #[serde(default = "default_alg")]
+    pub issuer_alg: String,
+    #[serde(default = "default_alg")]
+    pub device_alg: String,
     /// Longfellow parameters. Required for Longfellow, refused for Vega.
     #[serde(default)]
     pub hash_circuit_id: String,
@@ -56,6 +69,10 @@ pub struct CircuitsConfig {
 pub struct Entry {
     pub system_id: String,
     pub config: String,
+    /// The parsed issuerAlg/deviceAlg (RFC 9864): what the circuit
+    /// proves, driving the key-curve eligibility checks.
+    pub issuer_alg: crate::sigalg::SigAlg,
+    pub device_alg: crate::sigalg::SigAlg,
     pub hash_circuit_id: String,
     pub sig_circuit_id: String,
     pub block_enc_hash: u32,
@@ -66,7 +83,7 @@ pub struct Entry {
     pub bytes: u64,
 }
 
-type Key = (String, String);
+type Key = (String, String, &'static str, &'static str);
 
 /// The set of builds a verifier may load, by proof system and configuration.
 #[derive(Debug)]
@@ -84,7 +101,7 @@ impl std::fmt::Debug for Entry {
     }
 }
 
-fn bad(where_: &str, msg: impl std::fmt::Display) -> ZkpError {
+pub(crate) fn bad(where_: &str, msg: impl std::fmt::Display) -> ZkpError {
     ZkpError::fault(format!("{where_}: {msg}"))
 }
 
@@ -121,15 +138,42 @@ impl Allowlist {
                     ),
                 ));
             }
-            let key = (e.system_id.clone(), e.config.clone());
-            if by_key.contains_key(&key) {
-                // Two builds for one system and configuration: refused, not resolved by order. Two entries that
-                // differ only in system_id are NOT a clash: that is a verifier offering both proof systems.
+            // The algorithms are part of the entry's identity: a P-256
+            // and a P-384 build for the same system and configuration
+            // run side by side (go-zk-circuits #48) — the allowlist key
+            // carries the pair.
+            let issuer_alg = crate::sigalg::SigAlg::parse(&e.issuer_alg)
+                .map_err(|err| bad(&where_, err.to_string()))?;
+            let device_alg = crate::sigalg::SigAlg::parse(&e.device_alg)
+                .map_err(|err| bad(&where_, err.to_string()))?;
+            if issuer_alg.curve() != device_alg.curve() {
+                // Until the native-vs-emulate question for mixed-curve
+                // circuits settles, a mixed pair is refused with the
+                // entry named (the consumers' agreed rule).
                 return Err(bad(
                     &where_,
                     format!(
-                        "a second circuit is allowed for system {:?} and configuration {:?}",
-                        e.system_id, e.config
+                        "issuer_alg {:?} and device_alg {:?} are on different curves; \
+                         mixed-curve circuits are not supported",
+                        e.issuer_alg, e.device_alg
+                    ),
+                ));
+            }
+            let key = (
+                e.system_id.clone(),
+                e.config.clone(),
+                issuer_alg.id(),
+                device_alg.id(),
+            );
+            if by_key.contains_key(&key) {
+                // Two builds for one system, configuration and algorithm pair: refused, not
+                // resolved by order. Entries differing in system_id or in algorithms are
+                // NOT a clash: that is a verifier offering both proof systems or both curves.
+                return Err(bad(
+                    &where_,
+                    format!(
+                        "a second circuit is allowed for system {:?}, configuration {:?} and algs {}/{}",
+                        e.system_id, e.config, issuer_alg.id(), device_alg.id()
                     ),
                 ));
             }
@@ -165,6 +209,8 @@ impl Allowlist {
                 Entry {
                     system_id: e.system_id.clone(),
                     config: e.config.clone(),
+                    issuer_alg,
+                    device_alg,
                     hash_circuit_id: e.hash_circuit_id.clone(),
                     sig_circuit_id: e.sig_circuit_id.clone(),
                     block_enc_hash: e.block_enc_hash,
@@ -179,15 +225,55 @@ impl Allowlist {
         Ok(Self { by_key })
     }
 
-    /// The allowed build for a proof system and configuration.
-    pub fn entry(&self, system_id: &str, config: &str) -> ZkpResult<&Entry> {
+    /// The allowed build for a proof system and configuration. With the
+    /// algorithm pair in the allowlist key (go-zk-circuits #48 — P-256
+    /// and P-384 builds run side by side), a proof system and
+    /// configuration may carry several builds; the presentation's
+    /// signature algorithms pick the one whose circuit proves them.
+    pub fn entry_for(
+        &self,
+        system_id: &str,
+        config: &str,
+        issuer_alg: crate::sigalg::SigAlg,
+        device_alg: crate::sigalg::SigAlg,
+    ) -> ZkpResult<&Entry> {
         self.by_key
-            .get(&(system_id.to_owned(), config.to_owned()))
+            .values()
+            .find(|e| {
+                e.system_id == system_id
+                    && e.config == config
+                    && e.issuer_alg == issuer_alg
+                    && e.device_alg == device_alg
+            })
             .ok_or_else(|| {
                 ZkpError::fault(format!(
-                    "no allowed circuit implements proof system {system_id:?} and pseudonym configuration {config:?}"
+                    "no allowed circuit implements proof system {system_id:?}, pseudonym configuration {config:?} and algs {}/{}",
+                    issuer_alg.id(), device_alg.id()
                 ))
             })
+    }
+
+    /// The allowed build for a proof system and configuration when the
+    /// presentation names no algorithms (the pre-algs callers): the
+    /// unique entry for that pair — ambiguous when the pair carries
+    /// side-by-side builds, which is exactly what the caller cannot
+    /// resolve alone.
+    pub fn entry(&self, system_id: &str, config: &str) -> ZkpResult<&Entry> {
+        let mut found = self
+            .by_key
+            .values()
+            .filter(|e| e.system_id == system_id && e.config == config);
+        let first = found.next();
+        if found.next().is_some() {
+            return Err(ZkpError::fault(format!(
+                "proof system {system_id:?} and configuration {config:?} carry several allowed algorithm pairs; the request must name its signature algorithms"
+            )));
+        }
+        first.ok_or_else(|| {
+            ZkpError::fault(format!(
+                "no allowed circuit implements proof system {system_id:?} and pseudonym configuration {config:?}"
+            ))
+        })
     }
 
     /// Every allowed entry, sorted by system and configuration.
@@ -199,7 +285,7 @@ impl Allowlist {
     pub fn allowed(&self) -> Vec<String> {
         self.by_key
             .keys()
-            .map(|(s, c)| format!("{s} {c}"))
+            .map(|(s, c, i, d)| format!("{s} {c} {i}/{d}"))
             .collect()
     }
 }

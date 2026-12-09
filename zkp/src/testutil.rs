@@ -284,6 +284,8 @@ pub fn artifact(bytes: &[u8]) -> (ArtifactFile, CircuitConfig) {
         CircuitConfig {
             system_id: SYSTEM_LONGFELLOW.into(),
             config: CONFIG.into(),
+            issuer_alg: "ESP256".into(),
+            device_alg: "ESP256".into(),
             hash_circuit_id: "aa11".into(),
             sig_circuit_id: "bb22".into(),
             block_enc_hash: 4,

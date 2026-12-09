@@ -32,6 +32,15 @@ struct Descriptor {
     system: String,
     published: bool,
     status: String,
+    /// The signature algorithms the circuit proves (go-zk-circuits
+    /// #49, RFC 9864 fully-specified ids). Required on every catalog
+    /// entry by the catalog's own load; this consumer reads them as
+    /// optional so a pre-algs catalog mirror keeps serving, with the
+    /// allowlist's transition default holding.
+    #[serde(default)]
+    issuer_alg: Option<String>,
+    #[serde(default)]
+    device_alg: Option<String>,
     params: BTreeMap<String, Value>,
     artifact: Option<Artifact>,
 }
@@ -265,6 +274,29 @@ impl CatalogArtifactSource {
                 "catalog circuit system {:?} does not match the allowlist system {:?}",
                 descriptor.system, entry.system_id
             ));
+        }
+        // The algorithms must agree when the descriptor carries them —
+        // the allowlist is the policy, the catalog the truth about the
+        // bytes; a disagreement means one of them is stale.
+        for (name, actual, expected) in [
+            (
+                "issuerAlg",
+                descriptor.issuer_alg.as_deref(),
+                entry.issuer_alg.id(),
+            ),
+            (
+                "deviceAlg",
+                descriptor.device_alg.as_deref(),
+                entry.device_alg.id(),
+            ),
+        ] {
+            if let Some(actual) = actual {
+                if actual != expected {
+                    return Err(format!(
+                        "catalog {name} is {actual:?}; the allowlist says {expected:?}"
+                    ));
+                }
+            }
         }
         let required = [
             ("configuration", entry.config.clone()),

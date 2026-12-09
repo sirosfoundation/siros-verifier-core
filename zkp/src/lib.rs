@@ -9,6 +9,7 @@ pub mod longfellow;
 pub mod nym_auth;
 pub mod refusal;
 pub mod request;
+pub mod sigalg;
 #[cfg(feature = "testutil")]
 pub mod testutil;
 pub mod transcript;
