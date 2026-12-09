@@ -23,13 +23,18 @@ use x509_cert::der::Decode;
 /// chain evidence the trust layer sees is the resolver's own `x5c_der`,
 /// never anything smuggled inside the key, so those members never leave the
 /// verifier.
+///
+/// `pub` rides too (issue #126): the AKP key form (RFC 9964) carries its
+/// public key there — the thumbprint runs over `alg`/`kty`/`pub` — so
+/// dropping it hands the trust query a bare `{kty, alg, kid}` that names
+/// nothing. OKP needs only the already-retained `crv`/`x` (RFC 8037).
 fn minimal_public_jwk(jwk: &Jwk) -> Value {
     let mut full = serde_json::to_value(jwk.to_public_jwk()).expect("jwk serializes");
     if let Value::Object(members) = &mut full {
         members.retain(|name, _| {
             matches!(
                 name.as_str(),
-                "kty" | "crv" | "x" | "y" | "n" | "e" | "alg" | "kid"
+                "kty" | "crv" | "x" | "y" | "n" | "e" | "alg" | "kid" | "pub"
             )
         });
     }
@@ -308,4 +313,33 @@ mod tests {
             .subject_id
             .starts_with("x509_hash:"));
     }
+}
+
+#[test]
+fn an_akp_jwk_keeps_its_pub_through_the_query() {
+    // Issue #126: the AKP key form (RFC 9964) carries its public key
+    // in `pub` — the thumbprint runs over alg/kty/pub — so the trust
+    // query must keep the member; without it the query sees a bare
+    // {kty, alg, kid} that names nothing.
+    let jwk: jose_rs::jwk::Jwk = serde_json::from_value(serde_json::json!({
+        "kty": "AKP", "alg": "ML-DSA-65", "kid": "akp-key",
+        "pub": "MIGHAkIB...",
+    }))
+    .unwrap();
+    let minimal = minimal_public_jwk(&jwk);
+    assert_eq!(minimal["kty"], "AKP");
+    assert_eq!(minimal["alg"], "ML-DSA-65");
+    assert_eq!(minimal["kid"], "akp-key");
+    assert!(
+        minimal.get("pub").is_some(),
+        "the AKP public key reaches the trust query: {minimal}"
+    );
+    // The foreign material the whitelist exists for still drops:
+    // x5c/x5u/jku and anything else never leave the verifier.
+    let smuggler: jose_rs::jwk::Jwk = serde_json::from_value(serde_json::json!({
+        "kty": "AKP", "x5c": ["Zm9yZWlnbg=="],
+    }))
+    .unwrap();
+    let minimal = minimal_public_jwk(&smuggler);
+    assert!(minimal.get("x5c").is_none(), "{minimal}");
 }
