@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cross-implementation checks against go-jose and SUNET/vc (read-only use of ../vc).
+# Cross-implementation checks against go-jose and SUNET/vc (fetched from the module proxy).
 #   scripts/interop.sh gen     regenerate tests/vectors (Go -> Rust), then run cargo test
 #   scripts/interop.sh         Rust -> Go: emit vectors from Rust and verify them in Go
 set -euo pipefail
