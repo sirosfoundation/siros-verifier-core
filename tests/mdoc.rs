@@ -177,24 +177,41 @@ fn okp_and_akp_cose_keys_parse() {
     // -1). Both PARSE — the alg gates then name the truthful refusal,
     // never the key parse.
     let okp = cose_key_of(&[
-        (1, ciborium::Value::Integer(1.into())),        // kty: OKP
-        (-1, ciborium::Value::Integer(7.into())),       // crv: Ed448
-        (-2, ciborium::Value::Bytes(vec![0x11u8; 57])), // the raw public key
+        (1, ciborium::Value::Integer(1.into())),         // kty: OKP
+        (-1, ciborium::Value::Integer(7.into())),        // crv: Ed448
+        (-2, ciborium::Value::Bytes(vec![0x11u8; 57])),  // the raw public key
+        (3, ciborium::Value::Integer((-483i64).into())), // alg: Ed448 (issue #131)
     ]);
     match okp {
-        EcKey::Okp { crv, key } => {
+        EcKey::Okp { alg, crv, key } => {
             assert_eq!(crv, 7);
             assert_eq!(key.len(), 57, "Ed448's raw public key width");
+            assert_eq!(alg, Some(-483), "the declared alg rides label 3");
         }
         other => panic!("the OKP shape must parse: {other:?}"),
     }
     let akp = cose_key_of(&[
         (1, ciborium::Value::Integer(7.into())),          // kty: AKP
         (-1, ciborium::Value::Bytes(vec![0x22u8; 2560])), // the ML-DSA public key at pub
+        (3, ciborium::Value::Integer((-78i64).into())),   // alg: ML-DSA-65 (issue #131)
     ]);
     match akp {
-        EcKey::Akp { key } => assert_eq!(key.len(), 2560, "the raw ML-DSA public key"),
+        EcKey::Akp { alg, key } => {
+            assert_eq!(key.len(), 2560, "the raw ML-DSA public key");
+            assert_eq!(alg, Some(-78), "the declared alg rides label 3, verbatim");
+        }
         other => panic!("the AKP shape must parse: {other:?}"),
+    }
+    // The declaration is OPTIONAL on the wire — a COSE_Key without
+    // label 3 parses with alg=None; the refusal to map an undeclared
+    // key is the downstream consumer's own posture (issue #131).
+    let bare = cose_key_of(&[
+        (1, ciborium::Value::Integer(7.into())),
+        (-1, ciborium::Value::Bytes(vec![0x22u8; 2560])),
+    ]);
+    match bare {
+        EcKey::Akp { alg: None, .. } => {}
+        other => panic!("an undeclared AKP key parses with alg=None: {other:?}"),
     }
     // The EC2 shapes need a real on-curve point — every mdoc sim test
     // already drives that parser arm with live keys, so the dummy
@@ -204,6 +221,7 @@ fn okp_and_akp_cose_keys_parse() {
     // signature path accepts it, and no gate that failed open gets past
     // the verify as the last wall.
     let okp = EcKey::Okp {
+        alg: None,
         crv: 7,
         key: vec![0x11; 57],
     };
@@ -213,6 +231,7 @@ fn okp_and_akp_cose_keys_parse() {
         "{err}"
     );
     let akp = EcKey::Akp {
+        alg: None,
         key: vec![0x22; 2560],
     };
     assert!(akp.try_p256_for_test().is_err());

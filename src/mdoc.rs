@@ -36,6 +36,10 @@ pub enum EcKey {
     /// with the truth named, not at the key parse), and every verify
     /// path on it fails closed until an Ed448 verify exists.
     Okp {
+        /// The declared COSE alg (label 3, e.g. -483 for Ed448): carried
+        /// for the downstream consumer to map and validate against the
+        /// curve (issue #131) — never derived from the key's bytes.
+        alg: Option<i64>,
         crv: i64,
         key: Vec<u8>,
     },
@@ -43,6 +47,12 @@ pub enum EcKey {
     /// key bytes at `-1` — ML-DSA's form. Same posture as OKP: parsed,
     /// never silently verified.
     Akp {
+        /// The declared COSE alg (label 3 — ML-DSA-44 -77, -65 -78,
+        /// -87 -79): carried verbatim for the downstream consumer to
+        /// map and validate against the key's size (issue #131) — the
+        /// algorithm is recorded on the key, never inferred from the
+        /// byte length.
+        alg: Option<i64>,
         key: Vec<u8>,
     },
 }
@@ -373,12 +383,17 @@ pub(crate) fn cose_key(v: &Value) -> Result<EcKey> {
     let Value::Map(m) = v else {
         return Err(malformed("cose_key_not_map"));
     };
-    let (mut kty, mut crv, mut x, mut y): (
+    /// The COSE_Key members the parse collects: kty (label 1), the
+    /// -1/-2/-3 slots (curve-or-pub, x, y), and the declared alg
+    /// (label 3) carried on the OKP and AKP forms (issue #131).
+    type CoseSlots = (
         Option<Value>,
         Option<Value>,
         Option<Value>,
         Option<Value>,
-    ) = (None, None, None, None);
+        Option<Value>,
+    );
+    let (mut kty, mut crv, mut x, mut y, mut alg): CoseSlots = (None, None, None, None, None);
     for (k, val) in m {
         let Value::Integer(k) = k else { continue };
         match i64::try_from(*k).unwrap_or(i64::MAX) {
@@ -390,6 +405,12 @@ pub(crate) fn cose_key(v: &Value) -> Result<EcKey> {
             // label EC2 uses for its curve. Both are collected; the kty
             // below decides which reading applies.
             -4 => return Err(policy("cose_key_has_private_part")),
+            // The declared algorithm (label 3, RFC 9053 §1.2.3):
+            // carried on the OKP and AKP forms (issue #131) —
+            // algorithms are recorded on keys, never inferred from byte
+            // lengths, so the downstream consumer maps the declaration
+            // and validates it against the key's size.
+            3 => alg = Some(val.clone()),
             _ => {}
         }
     }
@@ -402,7 +423,17 @@ pub(crate) fn cose_key(v: &Value) -> Result<EcKey> {
         else {
             return Err(malformed("akp_key_pub_missing"));
         };
-        return Ok(EcKey::Akp { key });
+        // The declared alg rides label 3 as a COSE integer (ML-DSA's
+        // identifiers are negative — ML-DSA-44 -77, -65 -78, -87 -79)
+        // carried verbatim: the downstream consumer maps the
+        // declaration explicitly and validates it against the key's
+        // size (the FIPS 204 bijection), refusing a missing,
+        // unsupported, or inconsistent declaration (issue #131).
+        let alg = alg
+            .as_ref()
+            .and_then(Value::as_integer)
+            .and_then(|i| i64::try_from(i).ok());
+        return Ok(EcKey::Akp { alg, key });
     }
     if kty != Some(Value::Integer(2.into())) {
         // OKP: kty 1, the curve at -1, the raw public key at -2
@@ -416,7 +447,18 @@ pub(crate) fn cose_key(v: &Value) -> Result<EcKey> {
             let Value::Bytes(key) = x.clone().ok_or_else(|| malformed("okp_key_x_missing"))? else {
                 return Err(malformed("okp_key_x_missing"));
             };
-            return Ok(EcKey::Okp { crv: crv_num, key });
+            // The declared alg (label 3) validates the curve rather than
+            // being derived from it — Ed448's COSE alg is -483 (RFC 9053
+            // §7.1). Carried for the consumer to map (issue #131).
+            let alg = alg
+                .as_ref()
+                .and_then(Value::as_integer)
+                .and_then(|i| i64::try_from(i).ok());
+            return Ok(EcKey::Okp {
+                alg,
+                crv: crv_num,
+                key,
+            });
         }
         return Err(policy("device_key_not_ec"));
     }
