@@ -383,13 +383,17 @@ pub(crate) fn cose_key(v: &Value) -> Result<EcKey> {
     let Value::Map(m) = v else {
         return Err(malformed("cose_key_not_map"));
     };
-    let (mut kty, mut crv, mut x, mut y, mut alg): (
+    /// The COSE_Key members the parse collects: kty (label 1), the
+    /// -1/-2/-3 slots (curve-or-pub, x, y), and the declared alg
+    /// (label 3) carried on the OKP and AKP forms (issue #131).
+    type CoseSlots = (
         Option<Value>,
         Option<Value>,
         Option<Value>,
         Option<Value>,
         Option<Value>,
-    ) = (None, None, None, None, None);
+    );
+    let (mut kty, mut crv, mut x, mut y, mut alg): CoseSlots = (None, None, None, None, None);
     for (k, val) in m {
         let Value::Integer(k) = k else { continue };
         match i64::try_from(*k).unwrap_or(i64::MAX) {
