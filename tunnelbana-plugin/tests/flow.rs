@@ -2871,3 +2871,37 @@ async fn telemetry_records_the_deadline_cancellation() {
         "the cancelled trust wait must be recorded, got {trust_ms}"
     );
 }
+
+#[tokio::test]
+async fn the_direct_post_answer_carries_no_store_and_no_referrer() {
+    // #147: the direct-post answer carries the one-time response_code
+    // URL — it must not be cached in browser history, BFCACHE or
+    // intermediaries, and must not leak via a Referrer header.
+    let f = fx();
+    let (state, id) = start(&f).await;
+    let jar = fetch_jar(&f, &id).await;
+    let mut response_ctx = Context::new(req(&format!("vp/response/{id}"), "POST"), State::new());
+    response_ctx
+        .request
+        .form
+        .insert("response".into(), wallet(&f, &jar));
+    let BackendAction::Respond(response) =
+        f.b.handle_endpoint(&mut response_ctx, "response")
+            .await
+            .unwrap()
+    else {
+        panic!("expected a direct-post answer");
+    };
+    let cache = response
+        .headers
+        .iter()
+        .find(|(k, _)| k == "cache-control")
+        .map(|(_, v)| v.as_str());
+    assert_eq!(cache, Some("no-store"), "the answer is not cached");
+    let referrer = response
+        .headers
+        .iter()
+        .find(|(k, _)| k == "referrer-policy")
+        .map(|(_, v)| v.as_str());
+    assert_eq!(referrer, Some("no-referrer"), "no Referrer leak");
+}
