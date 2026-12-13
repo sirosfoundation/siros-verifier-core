@@ -984,7 +984,9 @@ mod ts12_transaction_data {
             // B.3.3.1 alg claim, required once the request named one.
             claims["transaction_data_hashes"] = json!(h);
             claims["transaction_data_hashes_alg"] = json!("sha-256");
-            claims["jti"] = json!("kb-jti");
+            // #144: the Authentication Code must be a sized, random-
+            // looking identifier — the fixture uses a real UUID shape.
+            claims["jti"] = json!("deeec2b0-3bea-4477-bd5d-e3462a709481");
             claims["response_mode"] = json!("direct_post.jwt");
             claims["amr"] = json!([
                 { "knowledge": "pin_6_or_more_digits" },

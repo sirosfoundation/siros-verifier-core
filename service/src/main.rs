@@ -571,9 +571,21 @@ async fn build_openid4vp_backend(
         .d
         .as_deref()
         .ok_or_else(|| anyhow!("request signing JWK has no private scalar"))?;
+    // #154: the receipt signer is P-256-only today (the receipt crate's
+    // own construction). A P-384 request key cannot initialize it, so a
+    // P-384 JAR configuration fails at boot — the honest refusal names
+    // the limitation instead of implying end-to-end P-384 support until
+    // receipt signing is algorithm-agile or the receipt key is
+    // configured separately.
     let receipt_key = p256::ecdsa::SigningKey::from_slice(
-        &jose_rs::base64url::decode(private_scalar).context("decoding receipt signing scalar")?,
-    )?;
+        &jose_rs::base64url::decode(private_scalar)
+            .context("decoding receipt signing scalar")?,
+    )
+    .map_err(|e| {
+        anyhow!(
+            "the request signing key is not a P-256 key: the receipt signer is P-256-only today (issue #154) — use a P-256 request key, or configure the receipt key separately: {e}"
+        )
+    })?;
 
     // The rotation window: a previous request-signing key/chain pair is
     // retained so in-flight flows (created under the old key, re-signed

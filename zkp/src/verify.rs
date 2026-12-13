@@ -92,13 +92,18 @@ pub struct Exchange<'a> {
     pub now: i64,
 }
 
+/// The loaded-backend cache key: system, configuration AND the
+/// signature-algorithm pair — two builds of one system+config on
+/// different curves never share a backend (issue #153).
+type BackendKey = (String, String, &'static str, &'static str);
+
 pub struct ZkpVerifier {
     allowlist: Allowlist,
     source: Box<dyn ArtifactSource>,
     functions: FunctionRegistry,
     backends: BackendRegistry,
     policy: VerifierPolicy,
-    loaded: Mutex<HashMap<(String, String), Arc<dyn ProofBackend>>>,
+    loaded: Mutex<HashMap<BackendKey, Arc<dyn ProofBackend>>>,
 }
 
 struct Item {
@@ -303,12 +308,34 @@ impl ZkpVerifier {
     /// for one system, a verifier key derived from shapes for the other), and a loaded backend holds no interior
     /// state a second presentation could disturb.
     fn backend(&self, system_id: &str, config: &str) -> ZkpResult<Arc<dyn ProofBackend>> {
+        self.backend_for(system_id, config, None, None)
+    }
+
+    /// The backend for a system, configuration and signature-algorithm
+    /// pair (issue #153): the pair rides the lookup AND the cache key —
+    /// two builds of one system+config on different curves never share
+    /// a loaded backend.
+    fn backend_for(
+        &self,
+        system_id: &str,
+        config: &str,
+        issuer_alg: Option<crate::sigalg::SigAlg>,
+        device_alg: Option<crate::sigalg::SigAlg>,
+    ) -> ZkpResult<Arc<dyn ProofBackend>> {
         let mut loaded = self.loaded.lock().expect("backends");
-        let key = (system_id.to_owned(), config.to_owned());
+        let entry = match (issuer_alg, device_alg) {
+            (Some(i), Some(d)) => self.allowlist.entry_for(system_id, config, i, d)?,
+            _ => self.allowlist.entry(system_id, config)?,
+        };
+        let key = (
+            system_id.to_owned(),
+            config.to_owned(),
+            entry.issuer_alg.id(),
+            entry.device_alg.id(),
+        );
         if let Some(b) = loaded.get(&key) {
             return Ok(b.clone());
         }
-        let entry = self.allowlist.entry(system_id, config)?;
         let bytes = self.source.read(entry)?;
         check_artifact(entry, &bytes)?;
         // Dispatched on the ENTRY's system: the entry is the operator's statement about which library may open this

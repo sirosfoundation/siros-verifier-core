@@ -4,6 +4,19 @@
 //! process (a shared cache, a database) must therefore never see it in the clear. Sessions are sealed with
 //! AES-256-GCM under a key derived per tenant from a master secret, and the flow id is bound in as associated data,
 //! so a record cannot be moved to another flow or another tenant.
+//!
+//! **The anti-rollback assumption (issue #146):** the AEAD authenticates
+//! the sealed value and its AAD — it does NOT detect a store rolled
+//! back to an earlier snapshot. A store restored from before a result
+//! was collected restores `Outcome::Done`, the response code, and the
+//! sealed result, so the same browser could collect again (the store's
+//! mutable `Outcome` is the only one-time guarantee, and a snapshot
+//! restore undoes it). Deployments that need replay/collection
+//! tombstones surviving a store rollback MUST keep them in an
+//! independent monotonic or append-only ledger (not restored with the
+//! flow snapshot); the session's `expires_at` bounds response replay to
+//! the request lifetime, but sealed results carry no intrinsic expiry
+//! of their own and rely on the store's retention.
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
