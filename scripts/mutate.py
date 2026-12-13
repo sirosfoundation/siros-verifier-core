@@ -184,7 +184,7 @@ M = [
  ("tb", 'if NAT64_WKP.contains(&ip) {', 'if false {', "status nat64 ipv4 policy"),
  ("tb", 'public_addresses_only: !allow_invalid_certificates,', 'public_addresses_only: true,', "status local conformance egress"),
  ("tb", '.filter(|address| is_public_ip(address.ip()))', '.filter(|_| true)', "status public dns policy"),
- ("tb", '.with_header("cache-control", "no-store")', '', "plugin request object no-store"),
+ ("tb", '.with_header("cache-control", "no-store")', '', "plugin request object no-store", "all"),
  ("tb", 'Lookup::Fresh(r) => return Ok(r.decision),', 'Lookup::Fresh(_) => None,', "plugin fresh receipt used"),
  ("vp", 'crate::json_strict::from_slice(&protected_bytes)?;', '', "response duplicate JSON members"),
  ("js", 'if !seen.insert(key.clone()) {', 'if seen.insert(key.clone()) && false {', "strict JSON duplicate member"),
