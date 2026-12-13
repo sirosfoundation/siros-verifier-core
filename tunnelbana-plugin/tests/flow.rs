@@ -2878,7 +2878,7 @@ async fn the_direct_post_answer_carries_no_store_and_no_referrer() {
     // URL — it must not be cached in browser history, BFCACHE or
     // intermediaries, and must not leak via a Referrer header.
     let f = fx();
-    let (state, id) = start(&f).await;
+    let (_state, id) = start(&f).await;
     let jar = fetch_jar(&f, &id).await;
     let mut response_ctx = Context::new(req(&format!("vp/response/{id}"), "POST"), State::new());
     response_ctx
