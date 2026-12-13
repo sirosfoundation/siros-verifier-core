@@ -181,6 +181,7 @@ jobs:
               -f compose/siros-verifier-core.yml \
               -f compose/go-trust.yml \
               -f compose/conformance-suite.yml \
+              -f ../conformance/verifier-healthcheck-override.yml \
               up -d --remove-orphans
           # The suite's server takes its time on first boot (the Mongo seed,
           # the Spring context); the nginx 302 is the readiness signal.
@@ -208,6 +209,7 @@ jobs:
               -f compose/siros-verifier-core.yml \
               -f compose/go-trust.yml \
               -f compose/conformance-suite.yml \
+              -f ../conformance/verifier-healthcheck-override.yml \
               logs --tail 80
             exit 1
           fi
@@ -228,6 +230,7 @@ jobs:
               -f compose/siros-verifier-core.yml \
               -f compose/go-trust.yml \
               -f compose/conformance-suite.yml \
+              -f ../conformance/verifier-healthcheck-override.yml \
               logs --tail 80
             exit 1
           fi

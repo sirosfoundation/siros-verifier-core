@@ -58,6 +58,14 @@ COPY --from=build /src/target/x86_64-unknown-linux-musl/release/siros-verifier-s
 COPY --from=build /src/target/x86_64-unknown-linux-musl/release/vc-layout /usr/local/bin/vc-layout
 COPY --from=build /etc/siros-verifier/circuits/nymauth-mdoc.bin /etc/siros-verifier/circuits/nymauth-mdoc.bin
 ENV TUNNELBANA_BIND=0.0.0.0:9001
+# The image's own probe (issue #133): the service binary doubles as the
+# healthcheck — scratch has no shell or curl, so a Docker HEALTHCHECK
+# runs the binary itself, a plain HTTP/1.0 GET on /health. Compose
+# services that define their own healthcheck override this; the
+# conformance harness's compose does exactly that, and this repo's
+# workflow passes an override file that restores the binary probe.
+HEALTHCHECK --interval=5s --timeout=5s --start-period=10s --retries=20 \
+  CMD ["/usr/local/bin/siros-verifier-service", "healthcheck"]
 # Numeric UID/GID: the container runs unprivileged, and orchestrators can
 # verify runAsNonRoot without name resolution — scratch has no /etc/passwd,
 # so the numeric form is the only one. The service needs no writable path —

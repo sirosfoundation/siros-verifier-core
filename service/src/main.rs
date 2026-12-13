@@ -35,8 +35,56 @@ use tunnelbana_core::plugin::{BuildContext, Registry};
 use tunnelbana_core::proxy::Proxy;
 use tunnelbana_core::state::StateSealer;
 
+fn main() -> std::io::Result<()> {
+    // The container's own health probe (issue #133): the scratch image
+    // carries no shell or curl, so the binary doubles as its
+    // healthcheck — `siros-verifier-service healthcheck` GETs /health
+    // on the bound port and exits 0 on the 200, 1 otherwise. The
+    // Dockerfile's HEALTHCHECK and the conformance harness's compose
+    // both run this subcommand.
+    if std::env::args().nth(1).as_deref() == Some("healthcheck") {
+        std::process::exit(healthcheck());
+    }
+    run_service()
+}
+
+/// The scratch-compatible /health probe: a hand-rolled HTTP/1.0 GET
+/// over a plain TCP stream — no shell, no curl, no new dependency. The
+/// bind comes from TUNNELBANA_BIND (0.0.0.0:9001 by default, the
+/// service's own env); the probe targets 127.0.0.1 on that port.
+fn healthcheck() -> i32 {
+    use std::io::{Read, Write};
+    let bind = std::env::var("TUNNELBANA_BIND").unwrap_or_else(|_| "0.0.0.0:9001".into());
+    let port = bind.rsplit(':').next().unwrap_or("9001");
+    let mut stream =
+        match std::net::TcpStream::connect(("127.0.0.1", port.parse::<u16>().unwrap_or(9001))) {
+            Ok(stream) => stream,
+            Err(e) => {
+                eprintln!("healthcheck: cannot connect to 127.0.0.1:{port} ({bind}): {e}");
+                return 1;
+            }
+        };
+    if let Err(e) = stream.write_all(b"GET /health HTTP/1.0\r\nHost: localhost\r\n\r\n") {
+        eprintln!("healthcheck: the request write failed: {e}");
+        return 1;
+    }
+    let mut response = Vec::new();
+    if let Err(e) = stream.read_to_end(&mut response) {
+        eprintln!("healthcheck: the response read failed: {e}");
+        return 1;
+    }
+    let status = String::from_utf8_lossy(&response);
+    let first_line = status.lines().next().unwrap_or_default();
+    if first_line.contains(" 200 ") {
+        0
+    } else {
+        eprintln!("healthcheck: the status line is not 200: {first_line}");
+        1
+    }
+}
+
 #[actix_web::main]
-async fn main() -> std::io::Result<()> {
+async fn run_service() -> std::io::Result<()> {
     let config_path = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "/etc/siros-verifier/proxy.toml".to_string());
