@@ -80,17 +80,22 @@ pub fn consignment_payload(content: RelayContent, outcome: &VerifiedOutcome) -> 
             )
             .into_bytes()
         }
-        RelayContent::VerifiedClaims => serde_json::to_vec(&serde_json::json!({
-            "kind": "verified_claims",
-            // The verified claims surface is the mapped result; the
-            // current hook carries the tokens — the claims ride the
-            // plugin's sealed result, which the service cannot read
-            // (it's sealed for the RP). The vp_token IS the verified
-            // presentation on this wire; the claims extraction is the
-            // next increment's surface.
-            "tokens": outcome.vp_tokens,
-        }))
-        .unwrap_or_default(),
+        RelayContent::VerifiedClaims => {
+            // #138: this member MUST NOT ship full presentations. The
+            // verified claims live in the plugin's sealed RP result,
+            // which the service cannot read — so an honest interim
+            // surface carries the outcome's credential types and the
+            // invocation context only, never the tokens. Selecting
+            // verified_claims for data minimization must not ship the
+            // bearer material the choice exists to avoid.
+            serde_json::to_vec(&serde_json::json!({
+                "kind": "verified_claims",
+                "credential_types": outcome.credential_types,
+                "flow_kind": outcome.flow_kind,
+                "note": "the claims extraction is the next increment's surface — no token material rides this member",
+            }))
+            .unwrap_or_default()
+        }
     }
 }
 

@@ -2568,7 +2568,10 @@ impl VpBackend {
         // kind is what the flow was opened as; the requester is the
         // flow's requester.
         self.emit_outcome(VerifiedOutcomeEvent {
-            flow_kind: "qr".to_owned(),
+            // #138: the invocation kind comes from the sealed session —
+            // a DC API outcome must say dc-api, or a PDP permitting QR
+            // relay but denying DC API relay would permit the wrong leg.
+            flow_kind: if dc_api { "dc-api" } else { "qr" }.to_owned(),
             requester: requester.clone().unwrap_or_default(),
             credential_types: verified
                 .iter()

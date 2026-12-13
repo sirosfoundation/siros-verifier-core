@@ -199,9 +199,16 @@ impl Responder {
                 key_bind_sd_jwt(credential, &params.audience, &params.nonce, (self.clock)())
                     .map_err(ResponderError::internal)
             }
-            // mso_mdoc: the raw device-bound token rides verbatim (the
-            // mdoc's own device binding is the presentation's binding).
-            "mso_mdoc" => Ok(credential.token.clone()),
+            // #136: mso_mdoc REFUSES until a per-request DeviceAuth
+            // over the WMP audience and nonce exists. The stored token
+            // would be byte-identical across requests — replayable to
+            // any recipient that accepts this responder's output as the
+            // WMP presentation. The mdoc's own device binding was minted
+            // against a DIFFERENT transcript (the reader's, not this
+            // WMP flow's) and cannot substitute.
+            "mso_mdoc" => Err(ResponderError::internal(anyhow!(
+                "mso_mdoc presentations require a per-request DeviceAuth over the WMP audience and nonce — not yet supported"
+            ))),
             other => Err(ResponderError::internal(anyhow!(
                 "unsupported held-credential format: {other}"
             ))),
@@ -216,9 +223,13 @@ impl Responder {
         credential: &HeldCredential,
         audience: &str,
         nonce: &str,
-    ) -> Result<IdentityAssertion> {
+    ) -> std::result::Result<IdentityAssertion, ResponderError> {
+        // #137: a signing failure is a REFUSAL, not a downgrade — an
+        // assertion whose holder binding silently vanishes would read
+        // as valid to any recipient, and the raw SD-JWT would replay
+        // without the intended audience/nonce proof. Never emit one.
         let token = key_bind_sd_jwt(credential, audience, nonce, (self.clock)())
-            .unwrap_or_else(|_| credential.token.clone());
+            .map_err(ResponderError::internal)?;
         Ok(IdentityAssertion {
             r#type: "verifiable_presentation".to_owned(),
             format: credential.format.clone(),
