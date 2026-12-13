@@ -209,7 +209,11 @@ pub fn present_with_kb_typ(
 
 /// A self-signed P-256 certificate for `dns` plus the matching private JWK.
 pub fn self_signed_ec(dns: &str, alg: &str) -> (Vec<u8>, Jwk) {
-    let kp = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("rcgen key");
+    let pkcs = match alg {
+        "ES384" => &rcgen::PKCS_ECDSA_P384_SHA384,
+        _ => &rcgen::PKCS_ECDSA_P256_SHA256,
+    };
+    let kp = rcgen::KeyPair::generate_for(pkcs).expect("rcgen key");
     let params = rcgen::CertificateParams::new(vec![dns.to_owned()]).expect("params");
     let cert = params.self_signed(&kp).expect("self-signed");
     let mut jwk = jose_rs::jwk::jwk_from_pkcs8_der(kp.serialized_der()).expect("pkcs8");

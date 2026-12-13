@@ -2368,8 +2368,15 @@ impl VpBackend {
                 // The raw vp_token (SD-JWT~KB), logged for the identity
                 // assertion handoff — the flow's outcome data is sealed,
                 // but the assertion needs the exact wire string.
-                tracing::info!(target: "vp_token", token_bytes = opened.vp_token_text().len(), "raw vp_token captured");
-                tracing::info!(target: "vp_token", "VP_TOKEN_BEGIN\n{}\nVP_TOKEN_END", opened.vp_token_text());
+                // #135: the raw token is NOT logged — the presentation's
+                // claims and the KB-JWT are bearer material, and an
+                // attacker holding a live request URI could have
+                // arbitrary text persisted at INFO regardless of later
+                // rejection. The byte count is the only telemetry.
+                tracing::info!(
+                    token_bytes = opened.vp_token_text().len(),
+                    "vp_token received"
+                );
                 // Only a response that passed the shape check (now inside
                 // open_response itself) reaches the discovery hints; the
                 // hints are budget-checked whole — over budget refuses the

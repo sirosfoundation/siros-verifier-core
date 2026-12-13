@@ -388,6 +388,20 @@ pub fn reissue_request_with_wallet_nonce(
     {
         return Err(policy("unsupported request object type"));
     }
+    // #141: the stored JAR must verify against the selected generation
+    // BEFORE the verifier re-signs it — otherwise a flow-store writer
+    // could alter client_id, the DCQL query, the nonce, or the
+    // response_uri in a pending JAR, and the verifier's WRPAC key would
+    // sign the attacker-selected object (a verifier signing oracle).
+    // The leaf is the same certificate the original signature was
+    // produced under (the reissue is a rotation, not a new flow).
+    let leaf = chain_der
+        .first()
+        .ok_or_else(|| policy("the reissue chain is empty"))?;
+    let leaf_jwk = crate::sdjwt::jwk_from_cert_der(leaf)
+        .map_err(|e| policy(format!("the reissue leaf does not parse: {e}")))?;
+    jose_rs::jws::compact::verify_with_jwk(&leaf_jwk, jar)
+        .map_err(|_| policy("the stored request object does not verify under this chain"))?;
     let payload = jar
         .split('.')
         .nth(1)
@@ -1136,6 +1150,14 @@ impl OpenedResponse {
 pub fn open_response(session: &Session, jwe: &str, now: i64) -> Result<OpenedResponse> {
     if now >= session.expires_at {
         return Err(policy("request has expired"));
+    }
+    // #140: the response mode binds the split path too — a session
+    // armed with a plain response_mode (direct_post) must not accept
+    // an encrypted response here. The guard mirrors process_response's
+    // one-shot check; process_opened_response stays the recheck for
+    // embeds that skip open_response.
+    if session.response_mode != "direct_post.jwt" && session.response_mode != "dc_api.jwt" {
+        return Err(policy("this request does not permit an encrypted response"));
     }
     let (plaintext, protected) = decrypt_response(session, jwe)?;
     if protected.kid.as_deref() != session.enc_key.kid.as_deref() {

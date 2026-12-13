@@ -1029,12 +1029,21 @@ pub fn verify(
                         "the KB-JWT carries no transaction_data_hashes — the wallet did not bind the served transaction data",
                     ));
                 };
+                // The transaction hashes bind the SERVED entries with the
+                // REQUEST's transaction hash algorithm (OpenID4VP
+                // B.3.3.1: sha-256 is the interop algorithm) — never the
+                // credential's _sd_alg, which governs the DISCLOSURE
+                // digests (and may be sha-384). A wallet's SHA-256
+                // transaction hashes must match on a sha-384 credential
+                // too; a hash falsely declared sha-256 must still fail
+                // against SHA-256, not the disclosure's hash (#139).
                 let expected_hashes: Vec<String> = transaction_data
                     .iter()
                     .map(|entry| {
                         use base64::Engine;
+                        use sha2::{Digest, Sha256};
                         base64::engine::general_purpose::URL_SAFE_NO_PAD
-                            .encode(hash.digest(entry.as_bytes()))
+                            .encode(Sha256::digest(entry.as_bytes()))
                     })
                     .collect();
                 let presented_hashes: Vec<String> = hashes
