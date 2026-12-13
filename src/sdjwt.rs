@@ -1046,6 +1046,15 @@ pub fn verify(
                             .encode(Sha256::digest(entry.as_bytes()))
                     })
                     .collect();
+                // #149: every presented hash must be a string — a
+                // null, object or number is not evidence of a binding,
+                // it is a malformed claim, and dropping it silently
+                // would accept a shape the spec does not define.
+                if hashes.iter().any(|v| !v.is_string()) {
+                    return Err(policy(
+                        "the KB-JWT's transaction_data_hashes must be an array of strings (TS12 §3.6)",
+                    ));
+                }
                 let presented_hashes: Vec<String> = hashes
                     .iter()
                     .filter_map(|v| v.as_str().map(str::to_owned))

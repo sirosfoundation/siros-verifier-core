@@ -1111,11 +1111,15 @@ pub fn parse_authzen_response(v: &Value) -> std::result::Result<PdpAnswer, Strin
         Some(Value::String(s)) if !s.is_empty() => s.clone(),
         Some(_) => return Err("pdp_context_id_invalid".into()),
     };
+    // #151: present-but-non-array trust_data is an ERROR, not an
+    // absence — the registry's next_update restriction must not drop
+    // silently when the PDP's shape changes or a gateway mangles it.
     let mut trust_data = vec![];
-    if let Some(a) = ctx
-        .and_then(|c| c.get("trust_data"))
-        .and_then(Value::as_array)
-    {
+    let trust_data_value = ctx.and_then(|c| c.get("trust_data"));
+    if matches!(trust_data_value, Some(v) if !matches!(v, Value::Array(_) | Value::Null)) {
+        return Err("trust_data_not_array".into());
+    }
+    if let Some(a) = trust_data_value.and_then(Value::as_array) {
         for entry in a {
             // An entry that is not an object is malformed evidence, not empty
             // evidence: reject the whole answer rather than receipt a
@@ -1970,10 +1974,16 @@ impl VpBackend {
                 // the browser presents the code at `/complete`. The empty
                 // object answer never bound anything — it is what let a
                 // flow's cookie alone collect whoever presented.
+                // #147: the direct-post answer carries a one-time code
+                // in a URL — it must not be cached in the browser's
+                // history or any intermediary, and it must not leak via
+                // a Referrer header.
                 let response = match response_code {
                     Some(code) => Response::json(&serde_json::json!({
                         "redirect_uri": format!("{}/complete?response_code={code}", self.module_base),
-                    }))?,
+                    }))?
+                        .with_header("cache-control", "no-store")
+                        .with_header("referrer-policy", "no-referrer"),
                     None => response,
                 };
                 Ok((response, FinalizeOutcome::Persisted))

@@ -558,6 +558,9 @@ fn create_request_with_response_mode(
                 Ok(object) => object,
                 Err(_) => continue, // same: unclassifiable, skipped
             };
+            // #148: every member of credential_ids must be a non-empty
+            // string BEFORE classification — a mixed array must not
+            // ride to the wallet half-validated.
             let ids: Vec<String> = object
                 .get("credential_ids")
                 .and_then(Value::as_array)
@@ -567,6 +570,18 @@ fn create_request_with_response_mode(
                         .collect()
                 })
                 .unwrap_or_default();
+            let all_strings = object
+                .get("credential_ids")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().all(|v| v.as_str().is_some()))
+                .unwrap_or(false);
+            if !all_strings {
+                // The array carries a non-string member: the entry is
+                // unclassifiable (it cannot be attributed to any query
+                // without reading values this verifier cannot compare),
+                // so it skips rather than rides half-validated.
+                continue;
+            }
             let covered = !ids.is_empty() && ids.iter().all(|id| query_ids.contains(id));
             if !covered {
                 continue; // another arm's entry (or an unclassifiable one) — not served

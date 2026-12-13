@@ -180,8 +180,16 @@ impl ReaderSession {
         if session_data.len() > MAX_MESSAGE * 2 {
             return Err(Error::Policy("message_too_large".into()));
         }
-        let v: Value = ciborium::from_reader(session_data)
+        // #150: the wire form must be exactly one CBOR item — trailing
+        // bytes are not part of the message the AEAD authenticates, and
+        // a lenient read lets two byte-distinct messages carry the same
+        // meaning (a parser differential).
+        let mut cursor = session_data;
+        let v: Value = ciborium::from_reader(&mut cursor)
             .map_err(|_| Error::Malformed("session_data_cbor".into()))?;
+        if !cursor.is_empty() {
+            return Err(Error::Malformed("session_data_cbor_trailing_bytes".into()));
+        }
         let Value::Map(entries) = v else {
             return Err(Error::Malformed("session_data_not_map".into()));
         };

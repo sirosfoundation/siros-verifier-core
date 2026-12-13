@@ -370,7 +370,13 @@ impl Frontend for UiFrontend {
         _ctx: &mut Context,
         response: InternalData,
     ) -> Result<Response> {
-        Ok(Response::html(result_page(&response)))
+        // #147: the verified-claims page must not be cached — browser
+        // history, BFCACHE and intermediaries would retain the PII past
+        // the flow's collection, and a Referrer header would leak it to
+        // whatever the page links to.
+        Ok(Response::html(result_page(&response))
+            .with_header("cache-control", "no-store")
+            .with_header("referrer-policy", "no-referrer"))
     }
 
     async fn handle_backend_error(&self, _ctx: &mut Context, error: &Error) -> Result<Response> {

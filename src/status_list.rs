@@ -169,10 +169,20 @@ pub fn verify_token(
     if iat > now + 60 {
         return Err(policy("status_list_iat_future"));
     }
+    // The expiry check runs first: an expired list is EXPIRED (the
+    // specific refusal), not merely stale.
     if let Some(exp) = claims_object.get("exp").and_then(Value::as_i64) {
         if now >= exp {
             return Err(policy("status_list_expired"));
         }
+    }
+    // #142: the freshness bound — a correctly signed pre-revocation
+    // list must not attest status years later. A list whose iat is more
+    // than a day old is refused (the status-list's freshness is a
+    // security property, not an expiry check on the list's own exp).
+    const MAX_STATUS_LIST_AGE_SECS: i64 = 86_400;
+    if now - iat > MAX_STATUS_LIST_AGE_SECS {
+        return Err(policy("status_list_stale"));
     }
     let evidence = IssuerEvidence {
         iss: sub.to_owned(),
@@ -338,14 +348,28 @@ pub fn verify_token_cwt(
     if iat > now + 60 {
         return Err(policy("status_list_iat_future"));
     }
+    // Expiry before freshness, as on the JWT side: an expired list is
+    // EXPIRED, not merely stale.
     if let Some(exp) = claim(4) {
         let exp = integer(&exp, "exp")?;
         if now >= exp {
             return Err(policy("status_list_expired"));
         }
     }
-    // ttl (65534): carried when present (no enforcement, as on the JWT
-    // side).
+    // #142: the same freshness bound as the JWT side — a correctly
+    // signed pre-revocation list must not attest status years later.
+    const MAX_STATUS_LIST_AGE_SECS: i64 = 86_400;
+    if now - iat > MAX_STATUS_LIST_AGE_SECS {
+        return Err(policy("status_list_stale"));
+    }
+    // ttl (65534): enforced (#142) — a list whose iat+ttl has passed
+    // is stale, not merely expired.
+    if let Some(ttl_value) = claim(65534) {
+        let ttl = integer(&ttl_value, "ttl")?;
+        if now - iat > ttl {
+            return Err(policy("status_list_stale"));
+        }
+    }
     // status_list (65533): the §4.3 map — TEXT keys.
     let status_list = claim(65533).ok_or_else(|| malformed("status_list_missing_bits"))?;
     let Cbor::Map(sl) = &status_list else {
@@ -386,9 +410,15 @@ pub fn verify_token_cwt(
             "lst": crate::b64u(&sl_lst),
         }),
     );
+    // #152: the evidence names the VERIFIED algorithm — an ES384 CWT
+    // verified under -35 is evidence of ES384, not of ES256.
+    let alg_name = match alg {
+        Some(COSE_ES384) => "ES384",
+        _ => "ES256",
+    };
     let evidence = IssuerEvidence {
         iss: sub.to_owned(),
-        alg: "ES256".to_owned(),
+        alg: alg_name.to_owned(),
         kid,
         // COSE carries no x5c in this profile; the caller's key IS the
         // evidence's key, unadorned.

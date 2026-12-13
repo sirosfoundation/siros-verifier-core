@@ -244,9 +244,12 @@ fn mdoc_issuer_id(chain: &crate::mdoc::MdocIssuer) -> Option<String> {
             match name {
                 GeneralName::UniformResourceIdentifier(uri) => {
                     let value = uri.to_string();
-                    if let Some(host) = value.strip_prefix("http://") {
-                        return Some(format!("https://{host}"));
-                    }
+                    // #143: the URI SAN is accepted VERBATIM only
+                    // when it is https — the SD-JWT routine's rule. A
+                    // certificate whose URI SAN is http:// does not
+                    // certify https://, and rewriting it would let a
+                    // registry rule keyed on the HTTPS identity match
+                    // a certificate that never asserted it.
                     if value.starts_with("https://") {
                         return Some(value);
                     }
