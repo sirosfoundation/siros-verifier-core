@@ -141,6 +141,33 @@ pub enum FinishResult {
     Conflict,
 }
 
+impl ConsumedRequest {
+    /// The shared judgment on a recorded serve against a new fetch
+    /// (V-15, issue #163): within the grace window AND (for the POST
+    /// path) the same wallet_nonce, the retry re-receives the recorded
+    /// bytes; otherwise the request_uri is spent. Both stores call this
+    /// — one rule, two persistence layers.
+    pub fn replay(&self, now: i64, grace_secs: i64) -> Option<&ConsumedRequest> {
+        let within_grace = now - self.at <= grace_secs;
+        if within_grace {
+            Some(self)
+        } else {
+            None
+        }
+    }
+
+    /// The nonce agreement: the GET path (None) retries the GET; the
+    /// POST path retries the same nonce. A method or nonce change is a
+    /// different wallet — Gone.
+    pub fn same_fetch(&self, nonce: Option<&str>) -> bool {
+        match (&self.wallet_nonce, nonce) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
 /// The V-15 request-consumption result (issue #163).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConsumeRequestResult {
@@ -414,16 +441,10 @@ impl FlowStore for MemoryFlowStore {
                 Ok(ConsumeRequestResult::First(Box::new(flow.clone())))
             }
             Some(record) => {
-                let within_grace = now - record.at <= grace_secs;
-                let same_nonce = match (&record.wallet_nonce, &consumed.wallet_nonce) {
-                    (None, None) => true,
-                    (Some(a), Some(b)) => a == b,
-                    _ => false,
-                };
-                if within_grace && same_nonce {
-                    Ok(ConsumeRequestResult::Replay(record))
-                } else {
-                    Ok(ConsumeRequestResult::Gone)
+                let nonce = consumed.wallet_nonce.as_deref();
+                match record.replay(now, grace_secs).filter(|r| r.same_fetch(nonce)) {
+                    Some(replay) => Ok(ConsumeRequestResult::Replay(replay.clone())),
+                    None => Ok(ConsumeRequestResult::Gone),
                 }
             }
         }
