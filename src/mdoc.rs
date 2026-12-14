@@ -164,6 +164,13 @@ pub struct Validity {
 #[derive(Debug)]
 pub struct MdocVerified {
     pub doc_type: String,
+    /// The MSO's Token Status List reference (ETSI TS 119 472-2: the
+    /// `status.status_list` member — `{uri, idx}`), carried for the
+    /// caller's revocation check. `None` when the MSO carries no status:
+    /// a PID without a status reference is a trust-policy decision the
+    /// CALLER makes (the German guidelines' V-19/V-20), not one this
+    /// parse makes.
+    pub status: Option<crate::sdjwt::StatusRef>,
     /// namespace -> element identifier -> value, only elements that were released and digest-checked.
     pub elements: BTreeMap<String, BTreeMap<String, Value>>,
     pub issuer: MdocIssuer,
@@ -605,19 +612,35 @@ fn verify_document(doc: &Value, p: &Params) -> Result<MdocVerified> {
     if as_text(get(&mso, "version")?)? != "1.0" {
         return Err(policy("mso_version"));
     }
-    // The MSO's revocation status (issue #82, the security report's
-    // second finding): a `status` member this verifier cannot check is
-    // REFUSED, not silently accepted. The SD-JWT path fails closed when
-    // it cannot check status; the mdoc path must match its posture. The
-    // full Token Status List evaluation (the same
-    // `verify_token_cwt`-backed check the SD-JWT path runs) is the
-    // follow-up; until it lands, an mdoc carrying a status reference is
-    // rejected with the reason named, never passed as valid.
-    if get(&mso, "status").is_ok() {
-        return Err(policy(
-            "mdoc_status_not_checked: the MSO carries a revocation status this verifier cannot verify yet — refused rather than silently accepted (issue #82)",
-        ));
-    }
+    // The MSO's Token Status List reference (issue #160, the German
+    // guidelines' V-19/V-20): the `status.status_list` member carries
+    // `{uri, idx}` — the same shape the SD-JWT path parses. The
+    // reference is extracted here; the caller (the plugin's status
+    // pipeline) fetches the list token, verifies it against the
+    // revocation service's trust anchor, and evaluates the bit at idx.
+    // A malformed status member still refuses: it is not the same as
+    // no status (the #82 finding), and the caller fails closed when a
+    // required status cannot be checked.
+    let mdoc_status = match get(&mso, "status") {
+        Err(_) => None,
+        Ok(status) => {
+            let status = text_map(status)?;
+            let status_list = get(&status, "status_list")
+                .map_err(|_| malformed("mso_status_without_status_list"))?;
+            let status_list = text_map(status_list)?;
+            let idx = match get(&status_list, "idx")? {
+                Value::Integer(i) => {
+                    u64::try_from(*i).map_err(|_| malformed("mso_status_idx_not_unsigned"))?
+                }
+                _ => return Err(malformed("mso_status_idx_not_integer")),
+            };
+            let uri = as_text(get(&status_list, "uri")?)?.to_owned();
+            if !crate::sdjwt::valid_status_uri(&uri) {
+                return Err(malformed("mso_status_uri_invalid"));
+            }
+            Some(crate::sdjwt::StatusRef { idx, uri })
+        }
+    };
     let dig_alg = as_text(get(&mso, "digestAlgorithm")?)?.to_owned();
     if as_text(get(&mso, "docType")?)? != doc_type {
         return Err(policy("doc_type_mismatch"));
@@ -763,6 +786,7 @@ fn verify_document(doc: &Value, p: &Params) -> Result<MdocVerified> {
 
     Ok(MdocVerified {
         doc_type,
+        status: mdoc_status,
         elements,
         issuer: MdocIssuer { x5c_der: chain },
         validity,

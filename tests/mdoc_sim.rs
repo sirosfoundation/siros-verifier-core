@@ -414,22 +414,44 @@ fn non_ascii_date_is_a_format_error_not_a_slicing_panic() {
     );
 }
 
-// ---- the MSO-level revocation status fail-closed (issue #82) -----------------------
+// ---- the MSO-level Token Status List reference (issue #160) -----------------------
 
 #[test]
-fn an_mso_carrying_a_status_reference_is_refused() {
-    // The security report's second finding: an mdoc whose MSO carries
-    // a `status` reference was silently accepted — no fetch, no
-    // evaluation, nothing user-facing. The SD-JWT path fails closed
-    // when it cannot check status; the mdoc path now matches its
-    // posture: a status reference this verifier cannot verify yet is
-    // REFUSED with the reason named.
+fn an_mso_status_reference_is_parsed_and_carried() {
+    // The German guidelines' V-19/V-20: the MSO's status.status_list
+    // member ({uri, idx}) is the Token Status List reference — the same
+    // shape the SD-JWT path parses. The core carries it for the
+    // caller's revocation check; the plugin's status pipeline fetches
+    // the token and evaluates the bit at idx (fail closed).
+    let f = fx();
+    let spec = Spec {
+        mso_status: Some((5, "https://status.example/sl".into())),
+        ..Default::default()
+    };
+    let r = verify(&f, &build(&f, &spec), spec.use_mac).unwrap();
+    assert_eq!(r.len(), 1);
+    let status = r[0].status.clone().expect("the reference is carried");
+    assert_eq!(status.idx, 5);
+    assert_eq!(status.uri, "https://status.example/sl");
+}
+
+#[test]
+fn an_mso_without_status_carries_none() {
+    let f = fx();
+    let r = verify(&f, &build(&f, &Spec::default()), false).unwrap();
+    assert!(r[0].status.is_none(), "no status member, no reference");
+}
+
+#[test]
+fn a_malformed_mso_status_uri_refuses() {
+    // The #82 finding's posture holds: a status member that is not the
+    // Token Status List shape still refuses — malformed is not absent.
     rejects(
         Spec {
-            mso_status: Some((5, "https://status.example/sl".into())),
+            mso_status: Some((5, "not a uri".into())),
             ..Default::default()
         },
-        "mdoc_status_not_checked",
+        "mso_status_uri_invalid",
     );
 }
 

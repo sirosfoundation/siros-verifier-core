@@ -23,7 +23,6 @@ use siros_verifier_core::oid4vp::{self, RequestConfig};
 use siros_verifier_core::receipt::{
     self, Cache, IssuePolicy, Lookup, PdpAnswer, TrustData, Verifier,
 };
-use siros_verifier_core::sdjwt::CryptoVerified;
 use siros_verifier_core::session_seal::SessionSealer;
 use siros_verifier_core::status_list::{StatusListKeyResolver, StatusListKeySource};
 use siros_verifier_core::trust::TrustQuery;
@@ -2025,14 +2024,14 @@ impl VpBackend {
     /// A status-list check refusal: the stable machine `code` for the API and
     /// logs, plus a human-readable `description` — the underlying reason, not
     /// the code repeated — for the verifier's result page and the wallet.
-    async fn check_sd_jwt_status(
+    async fn check_status(
         &self,
-        verified: &CryptoVerified,
+        reference: Option<&siros_verifier_core::sdjwt::StatusRef>,
         now: i64,
         status_fetch_ms: &mut u64,
         trust_ms: &mut u64,
     ) -> std::result::Result<(), StatusListRefusal> {
-        let Some(reference) = &verified.status else {
+        let Some(reference) = reference else {
             return Ok(());
         };
         let Some(client) = &self.status_list_client else {
@@ -2492,11 +2491,21 @@ impl VpBackend {
                     );
                 }
             }
-            if let oid4vp::VerifiedCredential::SdJwt(credential) = &p.verified {
+            // The revocation check (the German guidelines' V-19/V-20):
+            // BOTH credential formats carry a Token Status List
+            // reference — the SD-JWT's status.status_list and the mdoc
+            // MSO's status.status_list — and both flow through the same
+            // pipeline: fetch, verify against the revocation service's
+            // trust anchor, evaluate the bit at idx. Fail closed.
+            let status_ref = match &p.verified {
+                oid4vp::VerifiedCredential::SdJwt(credential) => credential.status.as_ref(),
+                oid4vp::VerifiedCredential::Mdoc(verified) => verified.status.as_ref(),
+            };
+            if status_ref.is_some() {
                 let _status_timer = StepTimer::start(&mut timings.status_ms);
                 let status_result = self
-                    .check_sd_jwt_status(
-                        credential,
+                    .check_status(
+                        status_ref,
                         now,
                         &mut timings.status_fetch_ms,
                         &mut timings.trust_ms,

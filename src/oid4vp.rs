@@ -202,7 +202,7 @@ fn cbor_encode(value: &ciborium::Value) -> Vec<u8> {
 #[derive(Debug)]
 pub enum VerifiedCredential {
     SdJwt(Box<CryptoVerified>),
-    Mdoc(crate::mdoc::MdocVerified),
+    Mdoc(Box<crate::mdoc::MdocVerified>),
 }
 
 impl VerifiedCredential {
@@ -1404,7 +1404,7 @@ pub fn process_opened_response(
                     mdoc_match(q, &verified)?;
                     out.push(PresentationResult {
                         credential_id: id.to_owned(),
-                        verified: VerifiedCredential::Mdoc(verified),
+                        verified: VerifiedCredential::Mdoc(Box::new(verified)),
                     });
                 }
                 _ => return Err(policy("only dc+sd-jwt and mso_mdoc are supported")),

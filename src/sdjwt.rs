@@ -736,7 +736,7 @@ fn valid_authority(authority: &str) -> bool {
     valid_reg_name(host) && port.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-fn valid_status_uri(uri: &str) -> bool {
+pub fn valid_status_uri(uri: &str) -> bool {
     // Token Status List §6.2 uses an RFC 3986 URI, not an IRI or a WHATWG
     // normalized URL. The byte scan rejects raw whitespace/non-ASCII and
     // malformed percent escapes; the structure pass then validates each
