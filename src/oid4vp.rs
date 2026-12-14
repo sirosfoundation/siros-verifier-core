@@ -1147,6 +1147,21 @@ pub(crate) fn response_cek(
 }
 
 /// A wallet response that decrypted, is addressed to this session, and carries its state.
+/// A shape-validated, decrypted wallet response — NOT a verified one.
+///
+/// **The claims contract (the siros-vc audit, 2026-12-14):** this type
+/// deliberately exposes NO claims accessor. The envelope checks it ran
+/// (decryption, the response mode, `state`, the unrequested-credential
+/// and cardinality shapes) answer nothing about the issuer's signature,
+/// the disclosures, the holder binding, or the trust — and this type
+/// must never answer questions about the credential's CONTENT. The only
+/// legitimate consumers are the discovery hints (key resolution input —
+/// reading `iss`/`kid`/`alg` labels to preload keys, never accepting
+/// them) and [`process_opened_response`], which runs the full
+/// verification before a single claim exists. A caller that opens a
+/// response and skips the verify holds an opaque token and nothing
+/// more; a claims extractor on this type would be the vc-stack's
+/// direct-post bug (an unverified mdoc logging in) rebuilt here.
 pub struct OpenedResponse {
     /// The `vp_token` object, parsed with repeated member names refused.
     pub vp_token: serde_json::Map<String, Value>,
