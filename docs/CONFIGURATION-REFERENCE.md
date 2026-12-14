@@ -95,6 +95,7 @@ Both platform channels in one [`SecretProvider`]: `_env` references resolve thro
 | `auth_class_ref` | `Option<String>` | field default |  |
 | `processing_lease_secs` | `i64` | `default_processing_lease()` |  |
 | `processing_deadline_secs` | `i64` | `default_processing_deadline()` |  |
+| `request_refetch_grace_secs` | `i64` | `default_request_refetch_grace()` |  |
 | `max_concurrent_verifications` | `usize` | `default_max_concurrent_verifications()` |  |
 | `status_list_key_source` | `StatusListKeySource` | field default |  |
 | `wrprc` | `Option<String>` | field default |  |
