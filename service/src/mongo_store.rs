@@ -283,7 +283,10 @@ impl FlowStore for MongoFlowStore {
         match flow.request_consumed {
             Some(record) => {
                 let nonce = consumed.wallet_nonce.as_deref();
-                match record.replay(now, grace_secs).filter(|r| r.same_fetch(nonce)) {
+                match record
+                    .replay(now, grace_secs)
+                    .filter(|r| r.same_fetch(nonce))
+                {
                     Some(replay) => Ok(ConsumeRequestResult::Replay(replay.clone())),
                     None => Ok(ConsumeRequestResult::Gone),
                 }
