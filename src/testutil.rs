@@ -507,6 +507,9 @@ pub mod mdoc_sim {
         /// The German guidelines' V-17: a non-empty deviceSigned
         /// nameSpaces — the fixture for the empty-map policy check.
         pub device_signed_element: bool,
+        /// The MSO's `validityInfo.signed` timestamp (V-18's future-signing
+        /// fixture, from PR #162).
+        pub signed: String,
     }
 
     impl Default for Spec {
@@ -542,6 +545,7 @@ pub mod mdoc_sim {
                 duplicate_status: false,
                 device_key_private: false,
                 device_signed_element: false,
+                signed: "2026-01-01T00:00:00Z".into(),
             }
         }
     }
@@ -672,7 +676,7 @@ pub mod mdoc_sim {
         mso_members.push((
             t("validityInfo"),
             C::Map(vec![
-                (t("signed"), tdate("2026-01-01T00:00:00Z")),
+                (t("signed"), tdate(&spec.signed)),
                 (t("validFrom"), tdate(&spec.valid_from)),
                 (t("validUntil"), tdate(&spec.valid_until)),
             ]),

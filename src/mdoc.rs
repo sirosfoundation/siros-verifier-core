@@ -657,6 +657,15 @@ fn verify_document(doc: &Value, p: &Params) -> Result<MdocVerified> {
     if p.now >= validity.valid_until {
         return Err(policy("expired"));
     }
+    // 18013-5 §9.1.2.4 / the German PID guidelines' V-18: `signed` is
+    // when the issuer signed the MSO, so it cannot be in the future.
+    // Every sibling path already refuses a future issuance timestamp
+    // (SD-JWT's iat, the status list's iat, the WRPRC's iat); the mdoc
+    // path parsed the value and never compared it (PR #162's finding).
+    // No leeway, matching the validFrom/validUntil checks beside it.
+    if validity.signed > p.now {
+        return Err(policy("signed_in_future"));
+    }
     let dki = text_map(get(&mso, "deviceKeyInfo")?)?;
     let device_key = cose_key(get(&dki, "deviceKey")?)?;
 

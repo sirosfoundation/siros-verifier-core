@@ -477,3 +477,31 @@ fn a_non_empty_device_signed_namespaces_refuses() {
         "device_signed_namespaces_not_empty",
     );
 }
+
+/// The German guidelines' V-18 (PR #162's finding): `signed` is when the
+/// issuer signed the MSO, so an MSO claiming a future signing time is
+/// refused — even when `validFrom`/`validUntil` straddle now.
+#[test]
+fn an_mso_signed_in_the_future_is_refused() {
+    rejects(
+        Spec {
+            signed: "2026-09-21T14:13:21Z".into(), // NOW + 1s
+            ..Default::default()
+        },
+        "signed_in_future",
+    );
+}
+
+/// The boundary: `signed` exactly at `now` is still the past, so it verifies.
+#[test]
+fn an_mso_signed_at_this_instant_verifies() {
+    let f = fx();
+    let resp = build(
+        &f,
+        &Spec {
+            signed: "2026-09-21T14:13:20Z".into(), // == NOW
+            ..Default::default()
+        },
+    );
+    verify(&f, &resp, false).expect("signed == now is not the future");
+}
