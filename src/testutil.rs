@@ -504,6 +504,11 @@ pub mod mdoc_sim {
         pub doc_count: usize,
         pub duplicate_status: bool,
         pub device_key_private: bool,
+        /// The MSO's `validityInfo.signed` timestamp.
+        pub signed: String,
+        /// Put a device-signed data element in `deviceSigned.nameSpaces`
+        /// instead of leaving the map empty.
+        pub device_signed_element: bool,
     }
 
     impl Default for Spec {
@@ -538,6 +543,8 @@ pub mod mdoc_sim {
                 doc_count: 1,
                 duplicate_status: false,
                 device_key_private: false,
+                signed: "2026-01-01T00:00:00Z".into(),
+                device_signed_element: false,
             }
         }
     }
@@ -668,7 +675,7 @@ pub mod mdoc_sim {
         mso_members.push((
             t("validityInfo"),
             C::Map(vec![
-                (t("signed"), tdate("2026-01-01T00:00:00Z")),
+                (t("signed"), tdate(&spec.signed)),
                 (t("validFrom"), tdate(&spec.valid_from)),
                 (t("validUntil"), tdate(&spec.valid_until)),
             ]),
@@ -690,7 +697,14 @@ pub mod mdoc_sim {
         ]);
 
         // device auth
-        let dns = tag24(enc(&C::Map(vec![])));
+        let dns = tag24(enc(&C::Map(if spec.device_signed_element {
+            vec![(
+                t("eu.europa.ec.eudi.pid.1"),
+                C::Map(vec![(t("family_name"), t("Forged"))]),
+            )]
+        } else {
+            vec![]
+        })));
         let C::Tag(_, dns_inner) = &dns else {
             unreachable!()
         };

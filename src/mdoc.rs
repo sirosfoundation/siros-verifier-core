@@ -634,6 +634,17 @@ fn verify_document(doc: &Value, p: &Params) -> Result<MdocVerified> {
     if p.now >= validity.valid_until {
         return Err(policy("expired"));
     }
+    // 18013-5 §9.1.2.4 / the German PID verifier guidelines V-18: `signed`
+    // is when the issuer signed the MSO, so it cannot be in the future.
+    // Every sibling path in this crate already refuses a future issuance
+    // timestamp (SD-JWT's `iat`, the status list's `iat`, the WRPRC's
+    // `iat`); the mdoc path was the one that parsed the value and never
+    // compared it. No leeway, because the `validFrom`/`validUntil` checks
+    // immediately above have none either: a deployment that needs skew
+    // tolerance has to get it from all three at once, not from this one.
+    if validity.signed > p.now {
+        return Err(policy("signed_in_future"));
+    }
     let dki = text_map(get(&mso, "deviceKeyInfo")?)?;
     let device_key = cose_key(get(&dki, "deviceKey")?)?;
 
@@ -695,6 +706,16 @@ fn verify_document(doc: &Value, p: &Params) -> Result<MdocVerified> {
     only(&ds, &["nameSpaces", "deviceAuth"])?;
     let dns = get(&ds, "nameSpaces")?;
     let dns_bytes = tag24(dns)?.to_vec();
+    // The German PID verifier guidelines V-17: `deviceSigned.nameSpaces`
+    // must be an empty map, and device-signed data elements are never used
+    // as credential data. This verifier already never reads them — only
+    // `issuerSigned` feeds `elements` — so a non-empty map would be
+    // silently dropped. Refuse it instead: the same posture the MSO
+    // `status` member gets, where a member this verifier will not honour
+    // is rejected rather than quietly ignored.
+    if !matches!(parse(&dns_bytes)?, Value::Map(ref m) if m.is_empty()) {
+        return Err(policy("device_signed_namespaces_not_empty"));
+    }
     let da = text_map(get(&ds, "deviceAuth")?)?;
     let transcript = tag24(&parse(p.session_transcript_bytes)?)?.to_vec();
     // DeviceAuthenticationBytes = #6.24(bstr .cbor ["DeviceAuthentication", SessionTranscript, DocType, DeviceNameSpacesBytes])

@@ -440,3 +440,45 @@ fn a_status_free_mso_still_verifies() {
     let r = verify(&f, &build(&f, &Spec::default()), false);
     assert!(r.is_ok(), "the status-free mdoc still verifies: {r:?}");
 }
+
+/// The German PID verifier guidelines V-18: `signed` is when the issuer
+/// signed the MSO, so an MSO claiming to have been signed in the future is
+/// refused — even when `validFrom`/`validUntil` straddle now.
+#[test]
+fn an_mso_signed_in_the_future_is_refused() {
+    rejects(
+        Spec {
+            signed: "2026-12-01T00:00:00Z".into(), // after NOW (2026-09-21)
+            ..Default::default()
+        },
+        "signed_in_future",
+    );
+}
+
+/// The boundary: `signed` exactly at `now` is still the past, so it verifies.
+#[test]
+fn an_mso_signed_at_this_instant_verifies() {
+    let f = fx();
+    let resp = build(
+        &f,
+        &Spec {
+            signed: "2026-09-21T14:13:20Z".into(), // == NOW
+            ..Default::default()
+        },
+    );
+    verify(&f, &resp, false).expect("signed == now is not the future");
+}
+
+/// The German PID verifier guidelines V-17: `deviceSigned.nameSpaces` must
+/// be an empty map. A device-signed data element is never credential data,
+/// so a response carrying one is refused rather than silently dropped.
+#[test]
+fn device_signed_data_elements_are_refused() {
+    rejects(
+        Spec {
+            device_signed_element: true,
+            ..Default::default()
+        },
+        "device_signed_namespaces_not_empty",
+    );
+}
