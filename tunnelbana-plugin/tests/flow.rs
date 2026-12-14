@@ -153,7 +153,9 @@ impl FlowStore for FinishFailingStore {
         grace_secs: i64,
         consumed: ConsumedRequest,
     ) -> StoreResult<ConsumeRequestResult> {
-        common::forward_consume(&self.inner, id, now, grace_secs, consumed).await
+        self.inner
+            .consume_request(id, now, grace_secs, consumed)
+            .await
     }
 }
 

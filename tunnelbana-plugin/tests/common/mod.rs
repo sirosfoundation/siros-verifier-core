@@ -5,20 +5,6 @@
 
 #![allow(dead_code)]
 
-/// Forward a consume_request to an inner store (the test wrappers' shared
-/// delegation, issue #163): the wrappers re-implement the trait only to
-/// inject failures, and the consume forwarding is identical by
-/// construction — one body, three callers.
-pub async fn forward_consume<S: FlowStore>(
-    inner: &S,
-    id: &str,
-    now: i64,
-    grace_secs: i64,
-    consumed: ConsumedRequest,
-) -> StoreResult<ConsumeRequestResult> {
-    inner.consume_request(id, now, grace_secs, consumed).await
-}
-
 use siros_verifier_core_tunnelbana::flow::{ConsumeRequestResult, ConsumedRequest};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
@@ -87,7 +73,13 @@ impl FlowStore for ClockBumpingClaimStore {
         grace_secs: i64,
         consumed: ConsumedRequest,
     ) -> StoreResult<ConsumeRequestResult> {
-        forward_consume(&self.inner, id, now, grace_secs, consumed).await
+        // The store's injection point applies here too: every store call
+        // advances the clock (a claim's lease semantics are
+        // clock-sensitive, and the consume's grace window is too).
+        self.clock.fetch_add(self.advance, Ordering::SeqCst);
+        self.inner
+            .consume_request(id, now, grace_secs, consumed)
+            .await
     }
 }
 

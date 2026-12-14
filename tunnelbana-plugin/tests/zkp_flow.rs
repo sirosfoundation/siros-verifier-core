@@ -144,7 +144,20 @@ impl FlowStore for CorruptStore {
         grace_secs: i64,
         consumed: ConsumedRequest,
     ) -> StoreResult<ConsumeRequestResult> {
-        common::forward_consume(&self.inner, id, now, grace_secs, consumed).await
+        // The store's injection applies to the consumed flow too: every
+        // flow this store hands out goes through altered().
+        Ok(
+            match self
+                .inner
+                .consume_request(id, now, grace_secs, consumed)
+                .await?
+            {
+                ConsumeRequestResult::First(flow) => {
+                    ConsumeRequestResult::First(Box::new(self.altered(*flow)))
+                }
+                other => other,
+            },
+        )
     }
 }
 
