@@ -504,6 +504,9 @@ pub mod mdoc_sim {
         pub doc_count: usize,
         pub duplicate_status: bool,
         pub device_key_private: bool,
+        /// The German guidelines' V-17: a non-empty deviceSigned
+        /// nameSpaces — the fixture for the empty-map policy check.
+        pub device_signed_element: bool,
     }
 
     impl Default for Spec {
@@ -538,6 +541,7 @@ pub mod mdoc_sim {
                 doc_count: 1,
                 duplicate_status: false,
                 device_key_private: false,
+                device_signed_element: false,
             }
         }
     }
@@ -690,7 +694,21 @@ pub mod mdoc_sim {
         ]);
 
         // device auth
-        let dns = tag24(enc(&C::Map(vec![])));
+        // The German guidelines' V-17: deviceSigned.nameSpaces must be
+        // empty — the fixture flag emits one device-signed element for
+        // the empty-map policy check.
+        let dns_inner_map = if spec.device_signed_element {
+            C::Map(vec![(
+                t("eu.europa.ec.eudi.pid.1"),
+                C::Map(vec![(
+                    t("extra"),
+                    C::Map(vec![(t("elementValue"), t("device"))]),
+                )]),
+            )])
+        } else {
+            C::Map(vec![])
+        };
+        let dns = tag24(enc(&dns_inner_map));
         let C::Tag(_, dns_inner) = &dns else {
             unreachable!()
         };

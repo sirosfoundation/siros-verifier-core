@@ -717,6 +717,26 @@ fn verify_document(doc: &Value, p: &Params) -> Result<MdocVerified> {
     let ds = text_map(get(&doc, "deviceSigned")?)?;
     only(&ds, &["nameSpaces", "deviceAuth"])?;
     let dns = get(&ds, "nameSpaces")?;
+    // The German PID guidelines' V-17 (issue #160's umbrella): the
+    // device-signed name spaces must be an EMPTY map — the PID data
+    // comes only from the issuer-signed elements (this verifier's
+    // `elements` extraction reads issuerSigned.nameSpaces via the MSO
+    // digests, never deviceSigned), and a wallet presenting
+    // device-signed data alongside the PID presents data this
+    // verifier must not accept as credential content. The transcript
+    // still splices the (empty) DeviceNameSpacesBytes, so the device
+    // signature binds exactly what the wallet presented.
+    // The nameSpaces member is DeviceNameSpacesBytes (tag-24 wrapped):
+    // the emptiness check applies to the DECODED map inside, and the
+    // transcript splice stays the original bytes.
+    {
+        let decoded = parse(tag24(dns)?)?;
+        if let Value::Map(m) = decoded {
+            if !m.is_empty() {
+                return Err(policy("device_signed_namespaces_not_empty"));
+            }
+        }
+    }
     let dns_bytes = tag24(dns)?.to_vec();
     let da = text_map(get(&ds, "deviceAuth")?)?;
     let transcript = tag24(&parse(p.session_transcript_bytes)?)?.to_vec();

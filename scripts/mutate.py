@@ -64,6 +64,7 @@ M = [
  ("md", 'verify_cose_ecdsa(\n        &key,\n        &sig_structure("Signature1", protected, payload),\n        as_bytes(&ia[3])?,\n        Some(alg),\n    )?;', '', "mdoc issuer signature"),
  ("md", 'if as_text(get(&mso, "docType")?)? != doc_type {', 'if false {', "mdoc doctype binding"),
  ("md", 'if !crate::sdjwt::valid_status_uri(&uri) {', 'if false {', "mdoc status uri valid"),
+ ("md", 'if !m.is_empty() {\n                return Err(policy("device_signed_namespaces_not_empty"));', 'if false {\n                return Err(policy("device_signed_namespaces_not_empty"));', "mdoc device signed empty"),
  ("md", 'if p.now < validity.valid_from {', 'if false {', "mdoc not before"),
  ("md", 'if p.now >= validity.valid_until {', 'if false {', "mdoc expiry"),
  ("md", 'if !seen_ids.insert(i128::from(id)) {', 'if false {', "mdoc duplicate digest id"),

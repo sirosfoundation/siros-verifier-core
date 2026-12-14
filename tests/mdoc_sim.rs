@@ -462,3 +462,18 @@ fn a_status_free_mso_still_verifies() {
     let r = verify(&f, &build(&f, &Spec::default()), false);
     assert!(r.is_ok(), "the status-free mdoc still verifies: {r:?}");
 }
+
+#[test]
+fn a_non_empty_device_signed_namespaces_refuses() {
+    // The German guidelines' V-17 (issue #160's umbrella): the
+    // deviceSigned nameSpaces must be an empty map — device-signed
+    // data elements are never taken over as PID data, and their
+    // presence alongside the PID refuses.
+    rejects(
+        Spec {
+            device_signed_element: true,
+            ..Default::default()
+        },
+        "device_signed_namespaces_not_empty",
+    );
+}
