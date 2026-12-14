@@ -145,6 +145,18 @@ impl FlowStore for FinishFailingStore {
     ) -> StoreResult<CollectResult> {
         self.inner.collect(id, now, response_code).await
     }
+
+    async fn consume_request(
+        &self,
+        id: &str,
+        now: i64,
+        grace_secs: i64,
+        consumed: ConsumedRequest,
+    ) -> StoreResult<ConsumeRequestResult> {
+        self.inner
+            .consume_request(id, now, grace_secs, consumed)
+            .await
+    }
 }
 
 fn next_update(secs_after_t0: i64) -> String {
@@ -2169,14 +2181,30 @@ async fn post_request_uri_binds_the_wallet_nonce() {
         400,
         "a missing nonce is refused"
     );
-    let (status, reissued, _) =
-        fetch_jar_post(&f, &id, vec![("wallet_nonce".into(), "wrong".into())]).await;
-    assert_eq!(status, 200, "the wallet's posted nonce is echoed");
-    let payload: Value = serde_json::from_slice(
-        &jose_rs::base64url::decode(reissued.split('.').nth(1).unwrap()).unwrap(),
+    // V-15 (issue #163): the request_uri is retrievable ONCE. A retry
+    // with the SAME wallet_nonce inside the grace window receives the
+    // IDENTICAL re-signed JAR (idempotent — a transport retry must not
+    // restart the flow); a DIFFERENT nonce is Gone, and a repeated
+    // arbitrary-nonce re-signing is exactly what the single-fetch rule
+    // closes.
+    let (retry_status, retry_jar, _) = fetch_jar_post(
+        &f,
+        &id,
+        vec![("wallet_nonce".into(), expected_nonce.clone())],
     )
-    .unwrap();
-    assert_eq!(payload["wallet_nonce"], "wrong");
+    .await;
+    assert_eq!(retry_status, 200, "the same-nonce retry is idempotent");
+    assert_eq!(
+        retry_jar, jar,
+        "the identical re-signed bytes, byte for byte"
+    );
+    assert_eq!(
+        fetch_jar_post(&f, &id, vec![("wallet_nonce".into(), "wrong".into())])
+            .await
+            .0,
+        410,
+        "a different nonce is Gone: the request_uri was retrieved"
+    );
     assert_eq!(
         fetch_jar_post(
             &f,
@@ -2211,9 +2239,18 @@ async fn post_request_uri_binds_the_wallet_nonce() {
     let mut ctx = Context::new(req(&format!("vp/request/{id}"), "PUT"), State::new());
     let (status, _) = respond_body(f.b.handle_endpoint(&mut ctx, "request").await.unwrap());
     assert_eq!(status, 405, "unsupported request methods are refused");
+    // V-15 (issue #163): the POST consumed the request_uri — a GET is a
+    // second retrieval, Gone exactly like a different-nonce POST. The
+    // single-fetch rule closes the whole harvesting window, not just the
+    // same-method one.
     let mut ctx = Context::new(req(&format!("vp/request/{id}"), "GET"), State::new());
     let (status, _) = respond_body(f.b.handle_endpoint(&mut ctx, "request").await.unwrap());
-    assert_eq!(status, 200, "GET remains available alongside POST");
+    assert_eq!(
+        status, 410,
+        "the request_uri was retrieved once: a later GET is Gone"
+    );
+    // The flow itself stays open: the wallet answers normally after its
+    // one fetch — the consume gates the request object, not the response.
     assert_eq!(post(&f, &id, &wallet(&f, &jar)).await.0, 200);
 }
 
@@ -2904,4 +2941,44 @@ async fn the_direct_post_answer_carries_no_store_and_no_referrer() {
         .find(|(k, _)| k == "referrer-policy")
         .map(|(_, v)| v.as_str());
     assert_eq!(referrer, Some("no-referrer"), "no Referrer leak");
+}
+
+#[tokio::test]
+async fn the_request_uri_is_retrievable_once() {
+    // V-15 (issue #163): the request_uri is retrievable ONCE. The first
+    // GET serves the stored JAR; a second GET inside the grace window
+    // receives the identical bytes (idempotent); after the grace
+    // window it is Gone. A cross-device QR harvester's repeated pulls
+    // close here — the response's single-use claim semantics and the
+    // §14.2 completion binding are unchanged.
+    let f = fx();
+    let (_state, id) = start(&f).await;
+    let jar1 = fetch_jar(&f, &id).await;
+    let jar2 = fetch_jar(&f, &id).await;
+    assert_eq!(
+        jar1, jar2,
+        "the retry inside the grace window receives the identical bytes"
+    );
+    // Past the grace window (the fx's default 60s) the request_uri is
+    // spent: bump the clock and expect Gone.
+    f.clock.fetch_add(61, std::sync::atomic::Ordering::SeqCst);
+    let mut ctx = Context::new(req(&format!("vp/request/{id}"), "GET"), State::new());
+    let (st, _) = respond_body(f.b.handle_endpoint(&mut ctx, "request").await.unwrap());
+    assert_eq!(st, 410, "after the grace window the request_uri is Gone");
+}
+
+#[tokio::test]
+async fn the_expired_flow_still_refuses_the_refetch() {
+    // The consume and the TTL are separate gates: an expired flow
+    // refuses as expired regardless of its consumption state.
+    let f = fx();
+    let (_state, id) = start(&f).await;
+    f.clock
+        .fetch_add(100_000, std::sync::atomic::Ordering::SeqCst);
+    let mut ctx = Context::new(req(&format!("vp/request/{id}"), "GET"), State::new());
+    let err = f.b.handle_endpoint(&mut ctx, "request").await;
+    assert!(
+        err.is_err(),
+        "an expired flow never serves its request again"
+    );
 }

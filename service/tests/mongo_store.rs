@@ -66,6 +66,7 @@ fn pending_flow(id: &str, now: i64) -> Flow {
         outcome: Outcome::Pending,
         failure_description: String::new(),
         response_code: String::new(),
+        request_consumed: None,
     }
 }
 

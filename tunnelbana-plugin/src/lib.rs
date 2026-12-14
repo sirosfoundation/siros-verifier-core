@@ -36,9 +36,9 @@ pub mod flow;
 pub mod ts11;
 pub mod ui;
 pub use flow::{
-    ClaimResult, CollectResult, FinishResult, Flow, FlowStore, FlowStoreError, MemoryFlowStore,
-    Outcome, StoreResult, TerminalOutcome, FLOW_RETENTION_GRACE_SECS, FLOW_SCHEMA_VERSION,
-    FLOW_STORE_WRITE_BOUND_SECS,
+    ClaimResult, CollectResult, ConsumeRequestResult, ConsumedRequest, FinishResult, Flow,
+    FlowStore, FlowStoreError, MemoryFlowStore, Outcome, StoreResult, TerminalOutcome,
+    FLOW_RETENTION_GRACE_SECS, FLOW_SCHEMA_VERSION, FLOW_STORE_WRITE_BOUND_SECS,
 };
 use tunnelbana_core::{Error, Response, Result};
 
@@ -290,6 +290,14 @@ pub struct VpBackendConfig {
     /// a stalled PDP or status-list endpoint cannot hang a presentation.
     #[serde(default = "default_processing_deadline")]
     pub processing_deadline_secs: i64,
+    /// The V-15 request-refetch grace (issue #163): after the FIRST serve
+    /// of the request object, a retry inside this window receives the
+    /// identical bytes (a transport retry must not restart the flow); a
+    /// later fetch is Gone. The default 60s is the compliant-by-default
+    /// reading of the guideline single-fetch rule — one serve, one
+    /// idempotent retry window, no harvesting until expiry.
+    #[serde(default = "default_request_refetch_grace")]
+    pub request_refetch_grace_secs: i64,
     /// Adapter-owned cap on concurrently running response verifications.
     /// A caller whose budget expires while queued is aborted before its
     /// verification job starts; a detached job holds its permit until it
@@ -337,6 +345,10 @@ fn default_ttl() -> i64 {
 }
 
 fn default_processing_lease() -> i64 {
+    60
+}
+
+fn default_request_refetch_grace() -> i64 {
     60
 }
 
@@ -1596,8 +1608,19 @@ impl VpBackend {
             oid4vp::validate_dcql_query(&cfg.dcql)
                 .map_err(|e| Error::Config(format!("dcql: {e}")))?;
         }
-        if cfg.request_ttl_secs <= 0 || cfg.request_ttl_secs > 900 {
-            return Err(Error::Config("request_ttl_secs must be 1..=900".into()));
+        // V-15 (issue #163): the German guidelines cap the request TTL at
+        // 10 minutes (LoA substantial) and recommend 5 at LoA high. The
+        // 300 default IS the LoA-high recommendation; the ceiling admits
+        // no configuration beyond the substantial cap.
+        if cfg.request_ttl_secs <= 0 || cfg.request_ttl_secs > 600 {
+            return Err(Error::Config(
+                "request_ttl_secs must be 1..=600 (the German guidelines cap LoA substantial at 10 minutes; the default 300 is the LoA-high recommendation)".into(),
+            ));
+        }
+        if cfg.request_refetch_grace_secs < 0 || cfg.request_refetch_grace_secs > 600 {
+            return Err(Error::Config(
+                "request_refetch_grace_secs must be 0..=600 (0 refuses every retry: strict single-fetch)".into(),
+            ));
         }
         if cfg.processing_lease_secs <= 0 || cfg.processing_lease_secs > 900 {
             return Err(Error::Config(
@@ -1694,6 +1717,7 @@ impl VpBackend {
             transaction_data: Vec::new(),
             processing_lease_secs: default_processing_lease(),
             processing_deadline_secs: default_processing_deadline(),
+            request_refetch_grace_secs: default_request_refetch_grace(),
             max_concurrent_verifications: default_max_concurrent_verifications(),
             status_list_key_source: StatusListKeySource::default(),
             wrprc: None,
@@ -3180,6 +3204,9 @@ impl Backend for VpBackend {
             outcome: Outcome::Pending,
             failure_description: String::new(),
             response_code: String::new(),
+            // V-15 (issue #163): the request_uri is unconsumed at insert —
+            // the first serve records the artifact.
+            request_consumed: None,
         };
         if self.store.insert(flow, now).await.is_err() {
             return Ok(Response::text(503, "flow store unavailable"));
@@ -3258,6 +3285,51 @@ impl Backend for VpBackend {
                         chain,
                     )
                     .map_err(|e| Error::BadRequest(e.to_string()))?;
+                }
+                // V-15 (issue #163): the request_uri is retrievable
+                // ONCE. The first serve consumes it atomically; a retry
+                // within the grace window receives the identical bytes
+                // (a transport retry must not restart the flow — the
+                // POST path's idempotency is the same wallet_nonce); a
+                // later fetch, or a POST with a different nonce, is
+                // Gone: the QR harvester's repeated pulls close here.
+                let consumed = crate::flow::ConsumedRequest {
+                    at: now,
+                    wallet_nonce: if ctx.request.method == "POST" {
+                        ctx.request.form.get("wallet_nonce").cloned()
+                    } else {
+                        None
+                    },
+                    jar: jar.clone(),
+                };
+                let grace = self.cfg.request_refetch_grace_secs;
+                match self.store.consume_request(&id, now, grace, consumed).await {
+                    Ok(ConsumeRequestResult::First(_)) => {}
+                    Ok(ConsumeRequestResult::Replay(record)) => {
+                        // The idempotent retry: the recorded bytes, not a
+                        // re-signature (a randomized ES256 would differ
+                        // per attempt; the wallet must see the identical
+                        // object it already fetched).
+                        jar = record.jar;
+                    }
+                    Ok(ConsumeRequestResult::Gone) => {
+                        return Ok(BackendAction::Respond(Response::text(
+                            410,
+                            "request already retrieved",
+                        )));
+                    }
+                    Ok(ConsumeRequestResult::Unknown) => {
+                        return Err(Error::BadRequest("unknown flow".into()));
+                    }
+                    Ok(ConsumeRequestResult::Expired) => {
+                        return Err(Error::BadRequest("expired flow".into()));
+                    }
+                    Err(_) => {
+                        return Ok(BackendAction::Respond(Response::text(
+                            503,
+                            "flow store unavailable",
+                        )));
+                    }
                 }
                 Ok(BackendAction::Respond(
                     Response::new(200)

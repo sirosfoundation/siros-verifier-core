@@ -65,6 +65,29 @@ pub struct Flow {
     /// the terminal write, and the flow record never leaves the store.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub response_code: String,
+    /// The V-15 request consumption (issue #163): `request_uri` is
+    /// retrievable ONCE. The first successful serve records the served
+    /// artifact and its time; a retrying wallet within the grace
+    /// window receives the identical bytes (idempotent — a transport
+    /// retry must not restart the flow), and every later fetch refuses.
+    /// `None` while the flow is open and unconsumed, and for flows
+    /// persisted before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_consumed: Option<ConsumedRequest>,
+}
+
+/// The recorded first serve of a flow's request object (V-15, issue #163).
+/// For the POST path (`request_uri_method = "post"`), the `wallet_nonce`
+/// keys the idempotent retry: the same nonce within the grace window
+/// re-receives the same re-signed JAR; a different nonce refuses.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ConsumedRequest {
+    pub at: i64,
+    /// The wallet_nonce the re-signed JAR carries; `None` for the GET
+    /// path (the stored JAR served verbatim).
+    pub wallet_nonce: Option<String>,
+    /// The exact bytes served — the idempotent retry's body.
+    pub jar: String,
 }
 
 impl Flow {
@@ -116,6 +139,24 @@ pub enum ClaimResult {
 pub enum FinishResult {
     Finished,
     Conflict,
+}
+
+/// The V-15 request-consumption result (issue #163).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConsumeRequestResult {
+    /// The flow was open and unconsumed: the caller serves its artifact
+    /// (which the store just recorded). Boxed: the claimed flow is far
+    /// larger than the refusal variants, matching `Claimed(Box<Flow>)`.
+    First(Box<Flow>),
+    /// A serve already happened: within the grace window and (for the
+    /// POST path) with the same wallet_nonce, the identical bytes are
+    /// re-served — a transport retry must not restart the flow.
+    Replay(ConsumedRequest),
+    /// The grace window passed: the request_uri is spent, later fetches
+    /// refuse.
+    Gone,
+    Unknown,
+    Expired,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,6 +229,19 @@ pub trait FlowStore: Send + Sync {
         now: i64,
         response_code: Option<&str>,
     ) -> StoreResult<CollectResult>;
+    /// Atomically consume the flow's request_uri (V-15's "retrievable
+    /// once", issue #163): the FIRST serve records `consumed` (the
+    /// served artifact, the nonce when the POST path re-signed, and
+    /// `now`); a retry within `grace_secs` returns the recorded bytes
+    /// (idempotent); a later fetch, or a POST with a different nonce,
+    /// is `Gone`.
+    async fn consume_request(
+        &self,
+        id: &str,
+        now: i64,
+        grace_secs: i64,
+        consumed: ConsumedRequest,
+    ) -> StoreResult<ConsumeRequestResult>;
 }
 
 /// Single-process store used by tests and explicitly configured local deployments.
@@ -329,5 +383,49 @@ impl FlowStore for MemoryFlowStore {
         flow.outcome = Outcome::Collected;
         flow.clear_secrets();
         Ok(result)
+    }
+
+    async fn consume_request(
+        &self,
+        id: &str,
+        now: i64,
+        grace_secs: i64,
+        consumed: ConsumedRequest,
+    ) -> StoreResult<ConsumeRequestResult> {
+        let mut flows = self.lock()?;
+        Self::remove_expired_retention(&mut flows, id, now);
+        let Some(flow) = flows.get_mut(id) else {
+            return Ok(ConsumeRequestResult::Unknown);
+        };
+        if flow.expired(now) {
+            return Ok(ConsumeRequestResult::Expired);
+        }
+        // The record is read, never taken: the Replay and Gone paths
+        // must leave it in place (a take() here would let the fetch
+        // AFTER a successful idempotent retry re-consume the flow —
+        // exactly the re-fetch hole #163 closes).
+        let record = flow.request_consumed.clone();
+        match record {
+            None => {
+                // The FIRST serve: record the artifact the caller is
+                // about to answer with. A concurrent second fetch finds
+                // the record and takes the Replay path below.
+                flow.request_consumed = Some(consumed);
+                Ok(ConsumeRequestResult::First(Box::new(flow.clone())))
+            }
+            Some(record) => {
+                let within_grace = now - record.at <= grace_secs;
+                let same_nonce = match (&record.wallet_nonce, &consumed.wallet_nonce) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => a == b,
+                    _ => false,
+                };
+                if within_grace && same_nonce {
+                    Ok(ConsumeRequestResult::Replay(record))
+                } else {
+                    Ok(ConsumeRequestResult::Gone)
+                }
+            }
+        }
     }
 }

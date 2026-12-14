@@ -147,6 +147,8 @@ M = [
  ("tb", 'if status_ref.is_some() {', 'if false {', "status issuer ordering"),
  ("tb", 'if !matches!(ctx.request.method.as_str(), "GET" | "POST") {', 'if false {', "request method allowed"),
  ("tb", 'if pair_count != 1 || nonce.is_none() {', 'if false {', "request wallet nonce validation"),
+ ("tb", 'let grace = self.cfg.request_refetch_grace_secs;', 'let grace = self.cfg.request_refetch_grace_secs * 1000;', "request consume grace window"),
+ ("tb", 'if cfg.request_ttl_secs <= 0 || cfg.request_ttl_secs > 600 {', 'if false {', "plugin ttl bounds"),
  ("tb", 'if !is_zkp_query(&cfg.dcql) {', 'if false {', "plugin default dcql validation"),
  ("tb", 'if is_zkp_query(&cfg.dcql) && !zkp_validated {', 'if false {', "plugin zkp specialized construction required"),
  ("tb", 'if is_zkp_query(dcql) && mode.profile_for_query(dcql).is_none() {', 'if false {', "plugin zkp fallback profile validation"),

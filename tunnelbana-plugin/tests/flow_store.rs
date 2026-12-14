@@ -28,6 +28,7 @@ fn flow(id: &str) -> Flow {
         outcome: Outcome::Pending,
         failure_description: String::new(),
         response_code: String::new(),
+        request_consumed: None,
     }
 }
 
