@@ -103,18 +103,7 @@ fn world() -> World {
         permit: AtomicBool::new(true),
         calls: AtomicUsize::new(0),
     });
-    let gate = TrustGate::new(
-        pdp.clone(),
-        std::sync::Arc::new(
-            siros_verifier_core::oid4vp::software_signer(common::receipt_test_jwk()).unwrap(),
-        ),
-        common::receipt_test_key(),
-        "k1",
-        "core",
-        "tenant",
-        "pdp",
-        3600,
-    );
+    let gate = common::test_gate(pdp.clone());
     let clock = Arc::new(AtomicI64::new(T0));
     let c2 = clock.clone();
     let backend = VpBackend::new(

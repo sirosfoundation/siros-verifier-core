@@ -24,6 +24,26 @@ pub fn receipt_test_key() -> siros_verifier_core::receipt::ReceiptKey {
     .unwrap()
 }
 
+/// The standard test gate: the mock PDP, the shared receipt pair, the
+/// fixed identity. Every TrustGate::new construction in the test
+/// binaries is this shape — one helper, no cross-file duplication.
+pub fn test_gate(
+    pdp: std::sync::Arc<dyn siros_verifier_core_tunnelbana::PdpClient>,
+) -> siros_verifier_core_tunnelbana::TrustGate {
+    siros_verifier_core_tunnelbana::TrustGate::new(
+        pdp,
+        std::sync::Arc::new(
+            siros_verifier_core::oid4vp::software_signer(receipt_test_jwk()).unwrap(),
+        ),
+        receipt_test_key(),
+        "k1",
+        "core",
+        "tenant",
+        "pdp",
+        3600,
+    )
+}
+
 use siros_verifier_core_tunnelbana::flow::{ConsumeRequestResult, ConsumedRequest};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
