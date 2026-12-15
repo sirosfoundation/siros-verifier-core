@@ -331,7 +331,7 @@ fn build_full(
         base,
         cfg,
         gate,
-        siros_verifier_core::oid4vp::software_signer(&v_key).unwrap(),
+        std::sync::Arc::new(siros_verifier_core::oid4vp::software_signer(&v_key).unwrap()),
         vec![v_cert],
         verifier,
         Arc::new(move || c2.load(Ordering::SeqCst)),

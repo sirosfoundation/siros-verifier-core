@@ -1008,7 +1008,6 @@ pub struct TrustGate {
     aud: String,
     pdp_id: String,
     max_ttl: i64,
-    /// Lifetime cap when the PDP reports no `trust_data`: nothing bounds the receipt except this.
     no_freshness_ttl: i64,
     cache: Mutex<Cache>,
 }
@@ -1196,28 +1195,29 @@ pub struct VerifiedOutcomeEvent {
     pub vp_tokens: Vec<String>,
 }
 
+/// One retained signing generation: the signer and its chain. The
+/// rotation window holds these so in-flight flows created before a
+/// rotation complete under the pair they were created with.
+type SignerGeneration = (std::sync::Arc<dyn kryptering::Signer>, Vec<Vec<u8>>);
+
 pub struct VpBackend {
     name: String,
     module_base: String,
     /// The verified-outcome sink (the WMP relay leg's input): when
     /// present, every successful presentation emits the process
-    /// context + the raw tokens.
     outcome_sink: Option<tokio::sync::mpsc::UnboundedSender<VerifiedOutcomeEvent>>,
     cfg: VpBackendConfig,
     store: Arc<dyn FlowStore>,
-    /// Adapter-owned admission cap for concurrent response verifications.
     verification_permits: Arc<tokio::sync::Semaphore>,
     /// The same cap for the cryptographic verification jobs themselves:
     /// a permit is held inside the blocking job until it finishes, so
     /// detached (caller-abandoned) jobs and the blocking pool's queue can
-    /// never hold more than the configured number.
     crypto_permits: Arc<tokio::sync::Semaphore>,
     sealer: SessionSealer,
     gate: TrustGate,
-    signer: kryptering::SoftwareSigner,
+    signer: Arc<dyn kryptering::Signer>,
     /// The JWS alg the signer signs with (ES256/ES384), derived from
     /// the leaf certificate's curve — the armed request, the re-sign
-    /// path, and the AS metadata all follow it.
     signing_alg: String,
     chain_der: Vec<Vec<u8>>,
     /// Retained previous request-signing key/chain generations, most
@@ -1225,11 +1225,9 @@ pub struct VpBackend {
     /// are re-signed (`request_uri_method = "post"`) by the pair they
     /// were created under — the re-issued request must carry the chain
     /// its `client_id` hashes from. New flows always use the current
-    /// pair. The retention window is bounded by `request_ttl_secs`.
-    previous_signers: Vec<(kryptering::SoftwareSigner, Vec<Vec<u8>>)>,
+    previous_signers: Vec<SignerGeneration>,
     clock: Clock,
     status_list_client: Option<Arc<dyn StatusListClient>>,
-    /// Optional `zkp_req` support. Each flow selects its format from its DCQL.
     zkp: Option<ZkpMode>,
 }
 
@@ -1572,7 +1570,7 @@ impl VpBackend {
         module_base: &str,
         cfg: VpBackendConfig,
         gate: TrustGate,
-        signer: kryptering::SoftwareSigner,
+        signer: Arc<dyn kryptering::Signer>,
         chain_der: Vec<Vec<u8>>,
         clock: Clock,
     ) -> Result<Self> {
@@ -1594,7 +1592,7 @@ impl VpBackend {
         module_base: &str,
         cfg: VpBackendConfig,
         gate: TrustGate,
-        signer: kryptering::SoftwareSigner,
+        signer: Arc<dyn kryptering::Signer>,
         chain_der: Vec<Vec<u8>>,
         clock: Clock,
         zkp_validated: bool,
@@ -1699,7 +1697,7 @@ impl VpBackend {
         module_base: &str,
         zcfg: ZkpBackendConfig,
         gate: TrustGate,
-        signer: kryptering::SoftwareSigner,
+        signer: Arc<dyn kryptering::Signer>,
         chain_der: Vec<Vec<u8>>,
         verifier: ZkpVerifier,
         clock: Clock,
@@ -1738,7 +1736,7 @@ impl VpBackend {
         cfg: VpBackendConfig,
         zcfg: ZkpBackendConfig,
         gate: TrustGate,
-        signer: kryptering::SoftwareSigner,
+        signer: Arc<dyn kryptering::Signer>,
         chain_der: Vec<Vec<u8>>,
         verifier: ZkpVerifier,
         clock: Clock,
@@ -1823,7 +1821,10 @@ impl VpBackend {
             }
             leaves.push(leaf);
         }
-        self.previous_signers = previous;
+        self.previous_signers = previous
+            .into_iter()
+            .map(|(signer, chain)| (Arc::new(signer) as Arc<dyn kryptering::Signer>, chain))
+            .collect();
         Ok(self)
     }
 
@@ -1832,21 +1833,18 @@ impl VpBackend {
     /// A stored JAR this backend did not build carries no `x5c`; the
     /// current pair re-signs it (and embeds the current chain), matching
     /// the pre-rotation behavior.
-    fn signer_generation_for(
-        &self,
-        jar: &str,
-    ) -> Result<(&kryptering::SoftwareSigner, &[Vec<u8>])> {
+    fn signer_generation_for(&self, jar: &str) -> Result<(&dyn kryptering::Signer, &[Vec<u8>])> {
         let leaf =
             oid4vp::request_object_chain_leaf(jar).map_err(|e| Error::BadRequest(e.to_string()))?;
         let Some(leaf) = leaf else {
-            return Ok((&self.signer, &self.chain_der));
+            return Ok((&*self.signer, &self.chain_der));
         };
         if self.chain_der.first().is_some_and(|der| *der == leaf) {
-            return Ok((&self.signer, &self.chain_der));
+            return Ok((&*self.signer, &self.chain_der));
         }
         for (signer, chain) in &self.previous_signers {
             if chain.first().is_some_and(|der| *der == leaf) {
-                return Ok((signer, chain));
+                return Ok((&**signer, chain));
             }
         }
         Err(Error::BadRequest(
@@ -3168,7 +3166,7 @@ impl Backend for VpBackend {
                 .unwrap_or(&self.module_base);
             oid4vp::create_dc_api_request(
                 &cfg,
-                &self.signer,
+                self.signer.as_ref(),
                 self.signing_alg.as_str(),
                 &self.chain_der,
                 now,
@@ -3177,7 +3175,7 @@ impl Backend for VpBackend {
         } else {
             oid4vp::create_request(
                 &cfg,
-                &self.signer,
+                self.signer.as_ref(),
                 self.signing_alg.as_str(),
                 &self.chain_der,
                 now,

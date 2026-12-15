@@ -735,7 +735,7 @@ async fn build_openid4vp_backend(
             vp_config,
             zkp.backend,
             gate,
-            request_signer,
+            std::sync::Arc::new(request_signer),
             chain_der,
             verifier,
             system_clock(),
@@ -746,7 +746,7 @@ async fn build_openid4vp_backend(
             &module_base,
             vp_config,
             gate,
-            request_signer,
+            std::sync::Arc::new(request_signer),
             chain_der,
             system_clock(),
         )?

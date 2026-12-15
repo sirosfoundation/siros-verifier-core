@@ -400,7 +400,7 @@ fn assemble_parts(
         "https://proxy.example/vp",
         cfg,
         gate_over(gate_pdp),
-        siros_verifier_core::oid4vp::software_signer(&v_key).unwrap(),
+        std::sync::Arc::new(siros_verifier_core::oid4vp::software_signer(&v_key).unwrap()),
         vec![v_cert],
         Arc::new(move || c2.load(Ordering::SeqCst)),
     )
@@ -1865,7 +1865,7 @@ fn backend_with_config(cfg: VpBackendConfig) -> Result<VpBackend, tunnelbana_cor
         "https://p/vp",
         cfg,
         gate,
-        siros_verifier_core::oid4vp::software_signer(&v_key).unwrap(),
+        std::sync::Arc::new(siros_verifier_core::oid4vp::software_signer(&v_key).unwrap()),
         vec![v_cert],
         system_clock(),
     )

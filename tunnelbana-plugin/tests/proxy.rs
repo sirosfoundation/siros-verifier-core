@@ -119,7 +119,7 @@ fn world() -> World {
         "https://proxy.example/vp",
         cfg,
         gate,
-        siros_verifier_core::oid4vp::software_signer(&v_key).unwrap(),
+        Arc::new(siros_verifier_core::oid4vp::software_signer(&v_key).unwrap()),
         vec![v_cert],
         Arc::new(move || c2.load(Ordering::SeqCst)),
     )

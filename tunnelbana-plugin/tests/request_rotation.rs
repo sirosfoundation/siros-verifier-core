@@ -82,7 +82,7 @@ fn backend(
         "https://proxy.example/vp",
         cfg,
         gate,
-        current.signer(),
+        Arc::new(current.signer()),
         current.chain.clone(),
         system_clock(),
     )
