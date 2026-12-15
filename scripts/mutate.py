@@ -110,7 +110,7 @@ M = [
  ("rc", 'if jws.len() > MAX_JWS {', 'if false {', "receipt size limit"),
  ("rc", 'if parts.len() != 3 {', 'if false {', "receipt parts"),
  ("rc", 'if let Some(bad) = h\n            .keys()\n            .find(|k| !["alg", "typ", "kid"].contains(&k.as_str()))\n        {', 'if let Some(bad) = None::<&String> {', "receipt header members"),
- ("rc", '_ => return Err(policy("alg_key_mismatch")),', '_ => {}', "receipt alg"),
+ ("rc", '_ => return Err(policy("alg_key_mismatch")),', '(_, _) => (),', "receipt alg"),
  ("rc", 'if h.get("typ").and_then(Value::as_str) != Some(TYP) {', 'if false {', "receipt typ"),
  ("rc", 'if str_claim(&c, "iss")? != self.iss {', 'if false {', "receipt iss"),
  ("rc", 'if str_claim(&c, "aud")? != self.aud {', 'if false {', "receipt aud"),
