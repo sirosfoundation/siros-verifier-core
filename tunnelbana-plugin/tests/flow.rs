@@ -159,22 +159,6 @@ impl FlowStore for FinishFailingStore {
     }
 }
 
-use std::sync::OnceLock;
-/// The fixture's ONE receipt key pair: the same JWK feeds both the
-/// signer and the ReceiptKey (mismatched halves would fail every receipt
-/// verification).
-fn receipt_test_jwk() -> &'static jose_rs::jwk::Jwk {
-    static JWK: OnceLock<jose_rs::jwk::Jwk> = OnceLock::new();
-    JWK.get_or_init(|| jose_rs::jwk::generate_ec("P-256").unwrap())
-}
-
-fn receipt_test_key() -> siros_verifier_core::receipt::ReceiptKey {
-    siros_verifier_core::receipt::ReceiptKey::from_jwk(
-        &serde_json::to_value(receipt_test_jwk().to_public_jwk()).unwrap(),
-    )
-    .unwrap()
-}
-
 fn next_update(secs_after_t0: i64) -> String {
     // T0 = 2027-01-15T08:00:00Z
     let t = T0 + secs_after_t0;
@@ -319,9 +303,9 @@ fn gate_over(pdp: Arc<dyn PdpClient>) -> TrustGate {
     TrustGate::new(
         pdp,
         std::sync::Arc::new(
-            siros_verifier_core::oid4vp::software_signer(receipt_test_jwk()).unwrap(),
+            siros_verifier_core::oid4vp::software_signer(common::receipt_test_jwk()).unwrap(),
         ),
-        receipt_test_key(),
+        common::receipt_test_key(),
         "k1",
         "core-1",
         "tenant-a",
@@ -1873,9 +1857,9 @@ fn backend_with_config(cfg: VpBackendConfig) -> Result<VpBackend, tunnelbana_cor
     let gate = TrustGate::new(
         Arc::new(NoPdp),
         std::sync::Arc::new(
-            siros_verifier_core::oid4vp::software_signer(receipt_test_jwk()).unwrap(),
+            siros_verifier_core::oid4vp::software_signer(common::receipt_test_jwk()).unwrap(),
         ),
-        receipt_test_key(),
+        common::receipt_test_key(),
         "k",
         "i",
         "a",
@@ -2031,9 +2015,9 @@ async fn no_pdp_configured_denies_everything() {
     let g = TrustGate::new(
         Arc::new(NoPdp),
         std::sync::Arc::new(
-            siros_verifier_core::oid4vp::software_signer(receipt_test_jwk()).unwrap(),
+            siros_verifier_core::oid4vp::software_signer(common::receipt_test_jwk()).unwrap(),
         ),
-        receipt_test_key(),
+        common::receipt_test_key(),
         "k",
         "i",
         "a",
@@ -2350,9 +2334,9 @@ async fn live_go_trust() {
     let gate = TrustGate::new(
         pdp,
         std::sync::Arc::new(
-            siros_verifier_core::oid4vp::software_signer(receipt_test_jwk()).unwrap(),
+            siros_verifier_core::oid4vp::software_signer(common::receipt_test_jwk()).unwrap(),
         ),
-        receipt_test_key(),
+        common::receipt_test_key(),
         "k",
         "i",
         "a",

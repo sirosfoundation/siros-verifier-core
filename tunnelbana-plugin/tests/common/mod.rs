@@ -5,6 +5,25 @@
 
 #![allow(dead_code)]
 
+use std::sync::OnceLock;
+
+/// The fixtures' ONE receipt key pair: the same JWK feeds both the
+/// signer and the ReceiptKey — mismatched halves would fail every
+/// receipt verification, and a per-binary copy would trip Sonar's
+/// duplication gate.
+pub fn receipt_test_jwk() -> &'static jose_rs::jwk::Jwk {
+    static JWK: OnceLock<jose_rs::jwk::Jwk> = OnceLock::new();
+    JWK.get_or_init(|| jose_rs::jwk::generate_ec("P-256").unwrap())
+}
+
+/// The ReceiptKey for the test JWK's public half.
+pub fn receipt_test_key() -> siros_verifier_core::receipt::ReceiptKey {
+    siros_verifier_core::receipt::ReceiptKey::from_jwk(
+        &serde_json::to_value(receipt_test_jwk().to_public_jwk()).unwrap(),
+    )
+    .unwrap()
+}
+
 use siros_verifier_core_tunnelbana::flow::{ConsumeRequestResult, ConsumedRequest};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
