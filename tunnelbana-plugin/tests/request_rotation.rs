@@ -53,6 +53,22 @@ impl Generation {
     }
 }
 
+use std::sync::OnceLock;
+/// The fixture's ONE receipt key pair: the same JWK feeds both the
+/// signer and the ReceiptKey (mismatched halves would fail every receipt
+/// verification).
+fn receipt_test_jwk() -> &'static jose_rs::jwk::Jwk {
+    static JWK: OnceLock<jose_rs::jwk::Jwk> = OnceLock::new();
+    JWK.get_or_init(|| jose_rs::jwk::generate_ec("P-256").unwrap())
+}
+
+fn receipt_test_key() -> siros_verifier_core::receipt::ReceiptKey {
+    siros_verifier_core::receipt::ReceiptKey::from_jwk(
+        &serde_json::to_value(receipt_test_jwk().to_public_jwk()).unwrap(),
+    )
+    .unwrap()
+}
+
 fn backend(
     current: &Generation,
     previous: Option<&Generation>,
@@ -70,7 +86,10 @@ fn backend(
     .unwrap();
     let gate = TrustGate::new(
         Arc::new(NoPdp),
-        p256::ecdsa::SigningKey::from_slice(&[0x42; 32]).expect("test scalar"),
+        std::sync::Arc::new(
+            siros_verifier_core::oid4vp::software_signer(receipt_test_jwk()).unwrap(),
+        ),
+        receipt_test_key(),
         "test-kid",
         "test-issuer",
         "test-audience",

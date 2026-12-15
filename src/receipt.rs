@@ -4,11 +4,17 @@
 //! (RFC 8785 canonical SHA-256), clamps its lifetime and signs it. [`Verifier::verify`] applies the
 //! six rules from the design (pinned key, typ/iss/aud, request hash, time window, fail closed) and is
 //! re-run on every [`Cache`] hit, so the cache needs no integrity protection.
+//!
+//! Algorithm agility (#167): the signer is the [`kryptering::Signer`] trait — the
+//! receipt's algorithm follows the signing key's curve (ES256 for P-256,
+//! ES384 for a P-384 key), and the verifier accepts ES256/ES384 with the
+//! curve-correct verifying key. The P-256/ES256 wire form is byte-identical
+//! to the pre-agility receipts.
 
 use std::collections::{HashMap, VecDeque};
 
-use p256::ecdsa::signature::{Signer, Verifier as _};
-use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
+use p256::ecdsa::VerifyingKey as VerifyingKeyP256;
+use p384::ecdsa::VerifyingKey as VerifyingKeyP384;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -16,6 +22,49 @@ use crate::{b64u, b64u_decode, Error, Result};
 
 const TYP: &str = "authzen-decision+jwt";
 const MAX_JWS: usize = 16 * 1024;
+
+/// The receipt's verifying key: P-256 or P-384 (the curve the receipt's
+/// alg names).
+#[derive(Debug, Clone)]
+pub enum ReceiptKey {
+    P256(VerifyingKeyP256),
+    P384(VerifyingKeyP384),
+}
+
+impl ReceiptKey {
+    /// Parse a public JWK's curve and coordinates into the verifying key.
+    pub fn from_jwk(jwk: &serde_json::Value) -> Result<Self> {
+        let crv = jwk.get("crv").and_then(Value::as_str).unwrap_or("");
+        let x = crate::b64u_decode(
+            jwk.get("x")
+                .and_then(Value::as_str)
+                .ok_or_else(|| malformed("receipt key x missing"))?,
+        )
+        .map_err(|_| malformed("receipt key x"))?;
+        let y = crate::b64u_decode(
+            jwk.get("y")
+                .and_then(Value::as_str)
+                .ok_or_else(|| malformed("receipt key y missing"))?,
+        )
+        .map_err(|_| malformed("receipt key y"))?;
+        let mut sec1 = vec![0x04u8];
+        sec1.extend_from_slice(&x);
+        sec1.extend_from_slice(&y);
+        match crv {
+            "P-256" => Ok(Self::P256(
+                VerifyingKeyP256::from_sec1_bytes(&sec1)
+                    .map_err(|_| malformed("receipt key off curve"))?,
+            )),
+            "P-384" => Ok(Self::P384(
+                VerifyingKeyP384::from_sec1_bytes(&sec1)
+                    .map_err(|_| malformed("receipt key off curve"))?,
+            )),
+            other => Err(malformed(&format!(
+                "receipt key curve {other:?}: only P-256 and P-384 receipts are supported"
+            ))),
+        }
+    }
+}
 
 fn malformed(s: &str) -> Error {
     Error::Malformed(s.into())
@@ -139,7 +188,7 @@ pub struct IssuePolicy<'a> {
 /// Wrap a PDP answer. The lifetime is the smallest of the tenant ceiling and every consulted
 /// registry's `next_update`; a permit built on data that is already stale is refused.
 pub fn issue(
-    key: &SigningKey,
+    key: &dyn kryptering::Signer,
     pol: &IssuePolicy,
     request: &Value,
     ans: &PdpAnswer,
@@ -161,7 +210,18 @@ pub fn issue(
     }
     let ttl = exp - now;
     let refresh_after = now + ttl * pol.refresh_num / pol.refresh_den.max(1);
-    let header = json!({"alg": "ES256", "typ": TYP, "kid": pol.kid});
+    // #167: the receipt's alg follows the signer's own algorithm —
+    // ES256 for a P-256 key, ES384 for a P-384 key.
+    let alg_name = match key.algorithm() {
+        kryptering::SignatureAlgorithm::Ecdsa(_, kryptering::HashAlgorithm::Sha256) => "ES256",
+        kryptering::SignatureAlgorithm::Ecdsa(_, kryptering::HashAlgorithm::Sha384) => "ES384",
+        other => {
+            return Err(malformed(&format!(
+                "the receipt signer must be ECDSA (ES256/ES384): {other:?}"
+            )))
+        }
+    };
+    let header = json!({"alg": alg_name, "typ": TYP, "kid": pol.kid});
     let trust_data: Vec<Value> = ans
         .trust_data
         .iter()
@@ -178,8 +238,10 @@ pub fn issue(
         b64u(&canonical_json(&header)?),
         b64u(&canonical_json(&claims)?)
     );
-    let sig: Signature = key.sign(signing_input.as_bytes());
-    Ok(format!("{signing_input}.{}", b64u(&sig.to_bytes())))
+    let sig = key
+        .sign(signing_input.as_bytes())
+        .map_err(|e| malformed(&format!("the receipt signing failed: {e}")))?;
+    Ok(format!("{signing_input}.{}", b64u(&sig)))
 }
 
 // ---- verifying -----------------------------------------------------------------------------
@@ -195,7 +257,7 @@ pub struct Receipt {
 }
 
 pub struct Verifier {
-    pub keys: HashMap<String, VerifyingKey>,
+    pub keys: HashMap<String, ReceiptKey>,
     pub iss: String,
     pub aud: String,
     pub skew: i64,
@@ -232,15 +294,34 @@ impl Verifier {
         {
             return Err(Error::Policy(format!("header_member_{bad}")));
         }
-        if h.get("alg").and_then(Value::as_str) != Some("ES256") {
-            return Err(policy("alg_not_es256"));
-        }
+        // #167: the receipt's alg names its curve — ES256 (P-256) or
+        // ES384 (P-384) — and the key at this kid must be on that
+        // curve. Any other alg is refused (fail closed).
+        let alg = h.get("alg").and_then(Value::as_str).unwrap_or("");
         let kid = str_claim(&h, "kid")?;
         let key = self.keys.get(kid).ok_or_else(|| policy("unknown_kid"))?;
-        let sig =
-            Signature::from_slice(&b64u_decode(parts[2])?).map_err(|_| malformed("signature"))?;
-        key.verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &sig)
-            .map_err(|_| Error::Integrity("receipt_signature".into()))?;
+        let sig_bytes = b64u_decode(parts[2])?;
+        let signing_input = format!("{}.{}", parts[0], parts[1]);
+        let signing_input = signing_input.as_bytes();
+        match (alg, key) {
+            ("ES256", ReceiptKey::P256(key)) => {
+                let sig = p256::ecdsa::Signature::from_slice(&sig_bytes)
+                    .map_err(|_| malformed("signature"))?;
+                use p256::ecdsa::signature::Verifier as _;
+                key.verify(signing_input, &sig)
+                    .map_err(|_| Error::Integrity("receipt_signature".into()))?;
+            }
+            ("ES384", ReceiptKey::P384(key)) => {
+                let sig = p384::ecdsa::Signature::from_slice(&sig_bytes)
+                    .map_err(|_| malformed("signature"))?;
+                use p384::ecdsa::signature::Verifier as _;
+                key.verify(signing_input, &sig)
+                    .map_err(|_| Error::Integrity("receipt_signature".into()))?;
+            }
+            // The alg and the key's curve disagree, or the alg is unknown:
+            // fail closed, never guess a substitution.
+            _ => return Err(policy("alg_key_mismatch")),
+        }
         // 2. typ, iss, aud
         if h.get("typ").and_then(Value::as_str) != Some(TYP) {
             return Err(policy("typ"));

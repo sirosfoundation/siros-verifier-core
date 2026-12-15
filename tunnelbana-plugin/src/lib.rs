@@ -1001,7 +1001,7 @@ pub fn system_clock() -> Clock {
 /// the PDP is reachable and used otherwise, a miss needs the PDP, and any failure denies.
 pub struct TrustGate {
     pdp: Arc<dyn PdpClient>,
-    key: p256::ecdsa::SigningKey,
+    key: std::sync::Arc<dyn kryptering::Signer>,
     verifier: Verifier,
     kid: String,
     iss: String,
@@ -1016,7 +1016,8 @@ impl TrustGate {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         pdp: Arc<dyn PdpClient>,
-        key: p256::ecdsa::SigningKey,
+        key: std::sync::Arc<dyn kryptering::Signer>,
+        receipt_key: crate::receipt::ReceiptKey,
         kid: &str,
         iss: &str,
         aud: &str,
@@ -1024,7 +1025,7 @@ impl TrustGate {
         max_ttl: i64,
     ) -> Self {
         let mut keys = HashMap::new();
-        keys.insert(kid.to_owned(), p256::ecdsa::VerifyingKey::from(&key));
+        keys.insert(kid.to_owned(), receipt_key);
         Self {
             pdp,
             key,
@@ -1086,8 +1087,8 @@ impl TrustGate {
             refresh_num: 1,
             refresh_den: 2,
         };
-        let jws =
-            receipt::issue(&self.key, &pol, request, &answer, now).map_err(|e| e.to_string())?;
+        let jws = receipt::issue(self.key.as_ref(), &pol, request, &answer, now)
+            .map_err(|e| e.to_string())?;
         // Verify what we are about to rely on, the same way every later cache hit will.
         let r = self
             .verifier

@@ -567,25 +567,25 @@ async fn build_openid4vp_backend(
         &deployment.request_certificate_chain_path,
     )
     .await?;
-    let private_scalar = request_jwk
-        .d
-        .as_deref()
-        .ok_or_else(|| anyhow!("request signing JWK has no private scalar"))?;
+    // The private key presence is validated by the signer construction
+    // itself (a JWK without a scalar cannot initialize any signer).
     // #154: the receipt signer is P-256-only today (the receipt crate's
     // own construction). A P-384 request key cannot initialize it, so a
     // P-384 JAR configuration fails at boot — the honest refusal names
     // the limitation instead of implying end-to-end P-384 support until
     // receipt signing is algorithm-agile or the receipt key is
     // configured separately.
-    let receipt_key = p256::ecdsa::SigningKey::from_slice(
-        &jose_rs::base64url::decode(private_scalar)
-            .context("decoding receipt signing scalar")?,
-    )
-    .map_err(|e| {
-        anyhow!(
-            "the request signing key is not a P-256 key: the receipt signer is P-256-only today (issue #154) — use a P-256 request key, or configure the receipt key separately: {e}"
-        )
-    })?;
+    // #167: the receipt signer follows the request key's curve — the
+    // same signing key signs both the JAR and the receipts; the receipt
+    // crate's algorithm naming derives from the signer itself.
+    let receipt_signer: std::sync::Arc<dyn kryptering::Signer> =
+        std::sync::Arc::new(oid4vp::software_signer(&request_jwk)?);
+    // The verifying half for the receipt verifier: the same JWK's public
+    // key, on whatever curve the key material names.
+    let receipt_public = request_jwk.to_public_jwk();
+    let receipt_verifying_key = siros_verifier_core::receipt::ReceiptKey::from_jwk(
+        &serde_json::to_value(&receipt_public)?,
+    )?;
 
     // The rotation window: a previous request-signing key/chain pair is
     // retained so in-flight flows (created under the old key, re-signed
@@ -708,7 +708,8 @@ async fn build_openid4vp_backend(
     };
     let gate = TrustGate::new(
         pdp,
-        receipt_key,
+        receipt_signer,
+        receipt_verifying_key,
         deployment.receipt_key_id(),
         deployment.receipt_issuer(),
         deployment.receipt_audience(),

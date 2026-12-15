@@ -1,12 +1,29 @@
-use p256::ecdsa::{SigningKey, VerifyingKey};
 use serde_json::{json, Value};
 use siros_verifier_core::receipt::*;
 use std::collections::HashMap;
 
 const NOW: i64 = 1_790_000_000;
 
-fn key(seed: u8) -> SigningKey {
-    SigningKey::from_slice(&[seed; 32]).unwrap()
+use std::sync::OnceLock;
+
+/// The test's ONE key pair: the same JWK feeds both the signer and the
+/// verifier's ReceiptKey — a receipt signed by one key must verify by
+/// that key's public half (and a random pair per call would make every
+/// verification an Integrity failure).
+fn test_jwk() -> &'static jose_rs::jwk::Jwk {
+    static JWK: OnceLock<jose_rs::jwk::Jwk> = OnceLock::new();
+    JWK.get_or_init(|| jose_rs::jwk::generate_ec("P-256").unwrap())
+}
+
+fn key() -> kryptering::SoftwareSigner {
+    siros_verifier_core::oid4vp::software_signer(test_jwk()).unwrap()
+}
+
+fn test_receipt_key() -> siros_verifier_core::receipt::ReceiptKey {
+    siros_verifier_core::receipt::ReceiptKey::from_jwk(
+        &serde_json::to_value(test_jwk().to_public_jwk()).unwrap(),
+    )
+    .unwrap()
 }
 fn req() -> Value {
     json!({"subject":{"type":"key","id":"x5t#S256:abc"},"resource":{"type":"x5c","id":"x5t#S256:abc","key":["MIIB"]},
@@ -38,7 +55,7 @@ fn pol<'a>() -> IssuePolicy<'a> {
 }
 fn verifier() -> Verifier {
     let mut keys = HashMap::new();
-    keys.insert("k1".to_string(), VerifyingKey::from(&key(1)));
+    keys.insert("k1".to_string(), test_receipt_key());
     Verifier {
         keys,
         iss: "core-1".into(),
@@ -47,7 +64,7 @@ fn verifier() -> Verifier {
     }
 }
 fn issued() -> String {
-    issue(&key(1), &pol(), &req(), &answer(), NOW).unwrap()
+    issue(&key(), &pol(), &req(), &answer(), NOW).unwrap()
 }
 fn err(r: siros_verifier_core::Result<Receipt>) -> String {
     r.err()
@@ -66,7 +83,6 @@ fn b64e(b: &[u8]) -> String {
 }
 /// Re-sign arbitrary header/claims with the genuine key, to isolate one rule at a time.
 fn forge(mutate_h: impl Fn(&mut Value), mutate_c: impl Fn(&mut Value)) -> String {
-    use p256::ecdsa::signature::Signer;
     let j = issued();
     let p: Vec<&str> = j.split('.').collect();
     let (mut h, mut c): (Value, Value) = (
@@ -80,8 +96,15 @@ fn forge(mutate_h: impl Fn(&mut Value), mutate_c: impl Fn(&mut Value)) -> String
         b64e(&canonical_json(&h).unwrap()),
         b64e(&canonical_json(&c).unwrap())
     );
-    let s: p256::ecdsa::Signature = key(1).sign(si.as_bytes());
-    format!("{si}.{}", b64e(&s.to_bytes()))
+    // Forge with the shared software signer — a valid signature over
+    // the tampered claims from the SAME key (so the test isolates the
+    // header/claim rules from any signature failure).
+    use kryptering::Signer as _;
+    let s = key()
+        .sign(si.as_bytes())
+        .map_err(|e| format!("{e}"))
+        .unwrap();
+    format!("{si}.{}", b64e(&s))
 }
 
 // ---- RFC 8785 ----
@@ -138,7 +161,11 @@ fn issued_receipt_verifies() {
 }
 #[test]
 fn rule1_unpinned_key_and_bad_signature() {
-    let other = issue(&key(2), &pol(), &req(), &answer(), NOW).unwrap();
+    // A receipt signed by a DIFFERENT key: the verifier's key set names
+    // only the shared pair, so this one fails the signature check.
+    let other_jwk = jose_rs::jwk::generate_ec("P-256").unwrap();
+    let other_signer = siros_verifier_core::oid4vp::software_signer(&other_jwk).unwrap();
+    let other = issue(&other_signer, &pol(), &req(), &answer(), NOW).unwrap();
     assert!(err(verifier().verify(&other, &req(), NOW)).contains("receipt_signature"));
     let mut v = verifier();
     v.keys.clear();
@@ -155,7 +182,7 @@ fn rule1_unpinned_key_and_bad_signature() {
 fn rule1_alg_and_extra_headers() {
     assert!(
         err(verifier().verify(&forge(|h| h["alg"] = json!("none"), |_| {}), &req(), NOW))
-            .contains("alg_not_es256")
+            .contains("alg_key_mismatch")
     );
     assert!(err(verifier().verify(
         &forge(|h| h["jku"] = json!("https://evil"), |_| {}),
@@ -203,7 +230,7 @@ fn rule4_time_window() {
 fn rule5_denials_are_carried_not_confused_with_errors() {
     let mut a = answer();
     a.decision = false;
-    let j = issue(&key(1), &pol(), &req(), &a, NOW).unwrap();
+    let j = issue(&key(), &pol(), &req(), &a, NOW).unwrap();
     let r = verifier().verify(&j, &req(), NOW).unwrap();
     assert!(!r.decision);
     assert_eq!(r.exp, NOW + 300, "denials are shorter");
@@ -220,7 +247,7 @@ fn ttl_is_clamped_by_trust_data_next_update() {
     });
     let r = verifier()
         .verify(
-            &issue(&key(1), &pol(), &req(), &a, NOW).unwrap(),
+            &issue(&key(), &pol(), &req(), &a, NOW).unwrap(),
             &req(),
             NOW,
         )
@@ -243,7 +270,7 @@ fn timestampless_trust_data_records_null_and_keeps_the_tenant_ceiling() {
             next_update: None,
         }],
     };
-    let jws = issue(&key(1), &pol(), &req(), &a, NOW).unwrap();
+    let jws = issue(&key(), &pol(), &req(), &a, NOW).unwrap();
     let claims: Value = serde_json::from_slice(&b64(jws.split('.').nth(1).unwrap())).unwrap();
     assert_eq!(claims["trust_data"][0]["registry"], "always-trusted");
     assert_eq!(claims["trust_data"][0]["as_of"], Value::Null);
@@ -255,7 +282,7 @@ fn timestampless_trust_data_records_null_and_keeps_the_tenant_ceiling() {
 fn stale_trust_data_is_refused_not_receipted() {
     let mut a = answer();
     a.trust_data[0].next_update = Some(NOW);
-    assert!(issue(&key(1), &pol(), &req(), &a, NOW)
+    assert!(issue(&key(), &pol(), &req(), &a, NOW)
         .unwrap_err()
         .to_string()
         .contains("trust_data_stale"));
@@ -267,7 +294,7 @@ fn tenant_ceiling_applies_to_denials_too() {
     let mut a = answer();
     a.decision = false;
     let r = verifier()
-        .verify(&issue(&key(1), &p, &req(), &a, NOW).unwrap(), &req(), NOW)
+        .verify(&issue(&key(), &p, &req(), &a, NOW).unwrap(), &req(), NOW)
         .unwrap();
     assert_eq!(r.exp, NOW + 100);
 }
@@ -298,7 +325,7 @@ fn cache_is_bounded() {
     for i in 0..10 {
         let mut r = req();
         r["subject"]["id"] = json!(format!("x5t#S256:abc{i}"));
-        let jws = issue(&key(1), &pol(), &r, &answer(), NOW).unwrap();
+        let jws = issue(&key(), &pol(), &r, &answer(), NOW).unwrap();
         c.put(&r, jws).unwrap();
         requests.push(r);
     }
@@ -328,23 +355,28 @@ fn cache_order_survives_get_eviction_and_re_put() {
     let d = named("d");
     let e = named("e");
     for r in [&a, &b, &cc] {
-        c.put(r, issue(&key(1), &pol(), r, &answer(), NOW).unwrap())
+        c.put(r, issue(&key(), &pol(), r, &answer(), NOW).unwrap())
             .unwrap();
     }
     // replace b with a receipt signed by an unpinned key: the failed verify
     // evicts b from both the entries and the eviction order
-    c.put(&b, issue(&key(2), &pol(), &b, &answer(), NOW).unwrap())
-        .unwrap();
+    let other_jwk = jose_rs::jwk::generate_ec("P-256").unwrap();
+    let other_signer = siros_verifier_core::oid4vp::software_signer(&other_jwk).unwrap();
+    c.put(
+        &b,
+        issue(&other_signer, &pol(), &b, &answer(), NOW).unwrap(),
+    )
+    .unwrap();
     assert_eq!(c.get(&v, &b, NOW).unwrap(), Lookup::Miss);
     assert_eq!(c.len(), 2);
     // re-putting b replaces it without evicting and without leaving a stale
     // order slot ahead of b's live position
-    c.put(&b, issue(&key(1), &pol(), &b, &answer(), NOW).unwrap())
+    c.put(&b, issue(&key(), &pol(), &b, &answer(), NOW).unwrap())
         .unwrap();
     assert_eq!(c.len(), 3, "re-put at capacity replaces, it does not evict");
-    c.put(&d, issue(&key(1), &pol(), &d, &answer(), NOW).unwrap())
+    c.put(&d, issue(&key(), &pol(), &d, &answer(), NOW).unwrap())
         .unwrap();
-    c.put(&e, issue(&key(1), &pol(), &e, &answer(), NOW).unwrap())
+    c.put(&e, issue(&key(), &pol(), &e, &answer(), NOW).unwrap())
         .unwrap();
     assert_eq!(c.len(), 3);
     // a and c are the oldest live entries and are the eviction victims; the

@@ -161,7 +161,10 @@ fn signed_receipt(header: &[u8], claims: &[u8]) -> (String, Verifier) {
     let si = format!("{}.{}", b64(header), b64(claims));
     let sig: p256::ecdsa::Signature = sk.sign(si.as_bytes());
     let mut keys = HashMap::new();
-    keys.insert("k1".to_string(), p256::ecdsa::VerifyingKey::from(&sk));
+    keys.insert(
+        "k1".to_string(),
+        siros_verifier_core::receipt::ReceiptKey::P256(p256::ecdsa::VerifyingKey::from(&sk)),
+    );
     (
         format!("{si}.{}", b64(&sig.to_bytes())),
         Verifier {
