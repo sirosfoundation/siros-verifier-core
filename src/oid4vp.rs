@@ -35,6 +35,13 @@ pub struct RequestConfig {
     pub response_uri: String,
     pub dcql_query: Value,
     pub ttl_secs: i64,
+    /// The curve of the per-transaction ephemeral response-encryption
+    /// key (ECDH-ES): `None` keeps P-256 (the spec-mandated default —
+    /// the German guidelines' V-14 names P-256 explicitly); `"P-384"`
+    /// arms the request with a P-384 ephemeral for deployments moving
+    /// to the P-384 minimum. The wallet encrypts the response to
+    /// whatever curve the request advertises.
+    pub response_encryption_curve: Option<String>,
     /// `client_metadata.vp_formats_supported` to advertise. `None` derives the
     /// existing SD-JWT/mdoc metadata from the requested credentials.
     pub vp_formats_supported: Option<Value>,
@@ -506,7 +513,18 @@ fn create_request_with_response_mode(
         (None, None) => x509_hash_client_id(leaf),
     };
 
-    let mut enc_key = jose_rs::jwk::generate_ec("P-256")?;
+    // The per-transaction ephemeral encryption key (V-14): the curve
+    // follows the configuration — P-256 (the German guidelines'
+    // explicit mandate, the default) or P-384 (the P-384-minimum
+    // deployments). The private key is sealed with the session; the
+    // published half rides client_metadata.jwks.
+    let curve = cfg.response_encryption_curve.as_deref().unwrap_or("P-256");
+    if !matches!(curve, "P-256" | "P-384") {
+        return Err(malformed(
+            "response_encryption_curve must be P-256 or P-384",
+        ));
+    }
+    let mut enc_key = jose_rs::jwk::generate_ec(curve)?;
     enc_key.alg = Some("ECDH-ES".into());
     enc_key.use_ = Some("enc".into());
     enc_key.kid = Some(random_token());

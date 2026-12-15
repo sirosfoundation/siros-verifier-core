@@ -187,6 +187,7 @@ fn arm(w: &World, entries: Vec<String>) -> Result<(String, Session)> {
         response_uri: "https://verify.example/resp".into(),
         dcql_query: sca_dcql(),
         ttl_secs: 300,
+        response_encryption_curve: None,
         vp_formats_supported: None,
         client_id: None,
         caller_nonce: None,

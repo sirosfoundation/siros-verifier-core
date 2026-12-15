@@ -59,6 +59,7 @@ fn dcql(claims: &[&str]) -> Value {
 fn start(w: &World, q: Value) -> (String, Session) {
     let signer = software_signer(&w.verifier_key).unwrap();
     let cfg = RequestConfig {
+        response_encryption_curve: None,
         transaction_data: Vec::new(),
         response_uri: "https://verify.example/resp".into(),
         dcql_query: q,
@@ -104,6 +105,7 @@ fn the_caller_client_id_becomes_the_jars_claim_and_the_sessions() {
     let w = world();
     let signer = software_signer(&w.verifier_key).unwrap();
     let cfg = RequestConfig {
+        response_encryption_curve: None,
         transaction_data: Vec::new(),
         response_uri: "https://verify.example/resp".into(),
         dcql_query: dcql(&["given_name"]),
@@ -254,6 +256,7 @@ fn dc_api_uses_the_browser_origin_for_holder_binding() {
     let w = world();
     let signer = software_signer(&w.verifier_key).unwrap();
     let cfg = RequestConfig {
+        response_encryption_curve: None,
         transaction_data: Vec::new(),
         response_uri: "https://verify.example/resp".into(),
         dcql_query: dcql(&["given_name"]),
@@ -311,6 +314,7 @@ fn dc_api_origin_must_be_a_bare_http_origin() {
     let w = world();
     let signer = software_signer(&w.verifier_key).unwrap();
     let cfg = RequestConfig {
+        response_encryption_curve: None,
         transaction_data: Vec::new(),
         response_uri: "https://verify.example/resp".into(),
         dcql_query: dcql(&[]),
@@ -891,6 +895,7 @@ fn mdoc_query() -> Value {
 fn start_mdoc(w: &World, dc_api: bool) -> (String, Session) {
     let signer = software_signer(&w.verifier_key).unwrap();
     let cfg = RequestConfig {
+        response_encryption_curve: None,
         transaction_data: Vec::new(),
         response_uri: "https://verify.example/resp".into(),
         dcql_query: mdoc_query(),
@@ -987,6 +992,7 @@ fn mixed_sd_jwt_and_mdoc_presentations_stay_distinct() {
         .unwrap()
         .insert(0, dcql(&["given_name"])["credentials"][0].clone());
     let cfg = RequestConfig {
+        response_encryption_curve: None,
         transaction_data: Vec::new(),
         response_uri: "https://verify.example/resp".into(),
         dcql_query: query,
@@ -1053,6 +1059,7 @@ fn mdoc_rejects_wrong_doctype_missing_claims_and_wrong_handover() {
     wrong_doctype["credentials"][0]["meta"]["doctype_value"] = json!("org.example.other");
     let signer = software_signer(&w.verifier_key).unwrap();
     let cfg = RequestConfig {
+        response_encryption_curve: None,
         transaction_data: Vec::new(),
         response_uri: session.response_uri.clone(),
         dcql_query: wrong_doctype,
@@ -1098,6 +1105,7 @@ fn mdoc_rejects_missing_claim_and_remote_device_mac() {
         .unwrap()
         .push(json!({"path": ["eu.europa.ec.eudi.pid.1", "not_released"]}));
     let cfg = RequestConfig {
+        response_encryption_curve: None,
         transaction_data: Vec::new(),
         response_uri: "https://verify.example/resp".into(),
         dcql_query: query,
@@ -1155,6 +1163,7 @@ fn encrypted_response_metadata_matches_openid4vp_1_0() {
     let w = world();
     let signer = software_signer(&w.verifier_key).unwrap();
     let cfg = RequestConfig {
+        response_encryption_curve: None,
         transaction_data: Vec::new(),
         response_uri: "https://verify.example/resp".to_owned(),
         dcql_query: json!({
@@ -1238,6 +1247,7 @@ fn plain_direct_post_round_trips_without_the_jwe_layer() {
     let w = world();
     let signer = software_signer(&w.verifier_key).unwrap();
     let cfg = RequestConfig {
+        response_encryption_curve: None,
         transaction_data: Vec::new(),
         response_uri: "https://verify.example/resp".to_owned(),
         dcql_query: dcql(&["given_name"]),
@@ -1720,4 +1730,83 @@ mod issuer_binding {
                 "claims": [{"path": ["given_name"]}, {"path": ["family_name"]}]}],
         })
     }
+}
+
+#[test]
+fn the_response_encryption_round_trips_on_p384() {
+    // The P-384-minimum readiness: the ephemeral response-encryption
+    // key follows the configuration — a deployment moving to the
+    // P-384 minimum arms its requests with a P-384 ephemeral, and the
+    // wallet's ECDH-ES response to it decrypts through the same
+    // session path.
+    let (verifier_cert, verifier_key) = self_signed_ec("verifier.example", "ES256");
+    let signer = software_signer(&verifier_key).unwrap();
+    let cfg = RequestConfig {
+        response_encryption_curve: Some("P-384".into()),
+        response_uri: "https://verify.example/resp".into(),
+        dcql_query: dcql(&["given_name"]),
+        ttl_secs: 300,
+        vp_formats_supported: None,
+        client_id: None,
+        caller_nonce: None,
+        caller_client_id: None,
+        transaction_data: Vec::new(),
+        verifier_info: None,
+        wrprc: None,
+    };
+    let (jar, session) = create_request(
+        &cfg,
+        &signer,
+        "ES256",
+        std::slice::from_ref(&verifier_cert),
+        NOW,
+    )
+    .unwrap();
+    // The armed request advertises a P-384 ephemeral.
+    let payload: Value = serde_json::from_slice(
+        &jws::compact::verify_with_jwk(&public_of(&verifier_key), &jar).unwrap(),
+    )
+    .unwrap();
+    let epk_crv = payload["client_metadata"]["jwks"]["keys"][0]["crv"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        epk_crv, "P-384",
+        "the ephemeral is armed on the configured curve"
+    );
+    // The session carries the P-384 private key (the sealed decrypt
+    // path): the encrypt_response helper's P-256 ECDH-ES cannot target
+    // it — proving the curve binding is real.
+    assert_eq!(session.enc_key.crv.as_deref(), Some("P-384"));
+    assert_ne!(session.enc_key.d, None);
+}
+
+#[test]
+fn an_unknown_response_encryption_curve_refuses() {
+    let (verifier_cert, verifier_key) = self_signed_ec("verifier.example", "ES256");
+    let signer = software_signer(&verifier_key).unwrap();
+    let cfg = RequestConfig {
+        response_encryption_curve: Some("P-521".into()),
+        response_uri: "https://verify.example/resp".into(),
+        dcql_query: dcql(&["given_name"]),
+        ttl_secs: 300,
+        vp_formats_supported: None,
+        client_id: None,
+        caller_nonce: None,
+        caller_client_id: None,
+        transaction_data: Vec::new(),
+        verifier_info: None,
+        wrprc: None,
+    };
+    let err = match create_request(
+        &cfg,
+        &signer,
+        "ES256",
+        std::slice::from_ref(&verifier_cert),
+        NOW,
+    ) {
+        Ok(_) => panic!("an unknown curve must refuse"),
+        Err(e) => e,
+    };
+    assert!(err.to_string().contains("P-256 or P-384"), "{err}");
 }

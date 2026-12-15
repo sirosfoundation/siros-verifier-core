@@ -3142,6 +3142,7 @@ impl Backend for VpBackend {
             .filter(|c| !c.is_empty() && c.len() <= 256)
             .map(str::to_owned);
         let cfg = RequestConfig {
+            response_encryption_curve: None,
             response_uri: format!("{}/response/{id}", self.module_base),
             dcql_query,
             ttl_secs: self.cfg.request_ttl_secs,
