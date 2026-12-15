@@ -2436,6 +2436,9 @@ async fn https_response(raw: &'static str, stall: bool) -> (String, tokio::task:
     let _ = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().install_default();
     let rcgen::CertifiedKey { cert, signing_key } =
         rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    #[allow(deprecated)] // rustls 0.23.x: the provider-less builder
+    // still functions with the installed default provider; the
+    // builder_with_provider form needs the newer rustls surface.
     let config = tokio_rustls::rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(

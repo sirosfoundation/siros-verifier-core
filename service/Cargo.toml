@@ -23,10 +23,10 @@ url = "2"
 x509-cert = "0.2"
 ed25519-dalek = { version = "3", features = ["pkcs8"] }
 grindvakt = "0.8.2"
-jose-rs = { version = "0.10", default-features = false }
+jose-rs = { version = "0.14", default-features = false }
 base64 = "0.22"
 sha2 = "0.11"
-kryptering = { version = "0.7", default-features = false, features = ["rustcrypto"] }
+kryptering = { version = "0.8.3", default-features = false, features = ["rustcrypto", "pkcs11"] }
 mongodb = { version = "3.9.1", default-features = false, features = ["compat-3-0-0", "rustls-tls"] }
 p256 = { version = "0.14", features = ["ecdsa", "pkcs8"] }
 pem = "3"

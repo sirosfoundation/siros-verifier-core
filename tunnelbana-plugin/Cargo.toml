@@ -11,11 +11,11 @@ publish = true
 [dependencies]
 siros-verifier-core = { path = "..", version = "0.3.0", default-features = false }
 siros-verifier-zkp = { path = "../zkp", version = "0.3.0" }
-siros-dc-matcher-core = { version = "0.12.0", git = "https://github.com/sirosfoundation/siros-dc-matcher.git", rev = "49946a331bd15021f5665eee21111d925cd10434" }
+siros-dc-matcher-core = { version = "0.13.0", git = "https://github.com/sirosfoundation/siros-dc-matcher.git", rev = "249b0fbb5af8bc66c5c1748b317ebb69b607e004" }
 tunnelbana-core = { version = "0.6.0", git = "https://github.com/sirosfoundation/tunnelbana.git", rev = "ed96497f1504d0dd708dc05391366716fdd56c95" }
 async-trait = "0.1"
-kryptering = { version = "0.7", default-features = false, features = ["rustcrypto"] }
-jose-rs = { version = "0.10", default-features = false }
+kryptering = { version = "0.8.3", default-features = false, features = ["rustcrypto", "pkcs11"] }
+jose-rs = { version = "0.14", default-features = false }
 p256 = { version = "0.14", features = ["ecdsa", "pkcs8"] }
 getrandom = "0.4"
 base64 = "0.22"
@@ -37,6 +37,6 @@ siros-verifier-core = { path = "..", features = ["testutil"] }
 tracing-subscriber = { version = "0.3", features = ["json"] }
 siros-verifier-zkp = { path = "../zkp", features = ["testutil"] }
 tokio = { version = "1", features = ["rt", "macros", "sync", "net", "io-util"] }
-jose-rs = { version = "0.10", default-features = false }
+jose-rs = { version = "0.14", default-features = false }
 rcgen = "0.14"
 tokio-rustls = "0.26"

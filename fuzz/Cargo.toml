@@ -10,7 +10,7 @@ cargo-fuzz = true
 [dependencies]
 siros-verifier-core = { path = ".." }
 libfuzzer-sys = "0.4"
-jose-rs = { version = "0.10", default-features = false }
+jose-rs = { version = "0.14", default-features = false }
 p256 = { version = "0.14", features = ["ecdh"] }
 serde_json = "1"
 
