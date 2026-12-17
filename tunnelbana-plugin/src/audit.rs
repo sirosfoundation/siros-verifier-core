@@ -85,7 +85,11 @@ impl Audit {
     /// A presentation reached a terminal outcome: `vp:accepted`/`vp:rejected`.
     /// `code` is the decision code (`ok` | the policy cause) — identifiers only.
     pub fn vp_outcome(&self, flow: &str, accepted: bool, code: &str) {
-        let uri = if accepted { uris::VP_ACCEPTED } else { uris::VP_REJECTED };
+        let uri = if accepted {
+            uris::VP_ACCEPTED
+        } else {
+            uris::VP_REJECTED
+        };
         self.emit(
             uri,
             Some(&format!("flow:{flow}")),
@@ -102,7 +106,10 @@ impl Audit {
 /// The credential-format label for `vp:created`: from the DCQL query —
 /// an identifier, never payload data.
 pub fn credential_format(query: &serde_json::Value) -> &'static str {
-    if query.get("credentials").is_some_and(|c| c.as_array().is_some_and(|a| !a.is_empty())) {
+    if query
+        .get("credentials")
+        .is_some_and(|c| c.as_array().is_some_and(|a| !a.is_empty()))
+    {
         "dcql"
     } else {
         "default"
