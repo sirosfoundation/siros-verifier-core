@@ -85,6 +85,7 @@ Both platform channels in one [`SecretProvider`]: `_env` references resolve thro
 
 | Option | Type | Default | Notes |
 |---|---|---|---|
+| `audit` | `Option<crate::audit::AuditCfg>` | field default |  |
 | `dcql` | `Value` |  | Fallback DCQL query sent to the wallet, validated during construction. |
 | `attribute_map` | `BTreeMap<String, String>` |  | Internal attribute name -> JSON pointer into the verified claims (for example `/family_name`). |
 | `subject_pointer` | `String` |  | Pointer of the claim used as `subject_id`. |
