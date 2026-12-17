@@ -32,6 +32,7 @@ use tunnelbana_core::context::Context;
 use tunnelbana_core::internal::{AuthenticationInformation, InternalData, SubjectType};
 use tunnelbana_core::plugin::{Backend, BackendAction, BuildContext, Registry, Route};
 
+pub mod audit;
 pub mod flow;
 pub mod ts11;
 pub mod ui;
@@ -258,6 +259,11 @@ fn status_request_error(error: reqwest::Error) -> String {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VpBackendConfig {
+    /// The `[audit]` table (issue #170): SET emission of presentation
+    /// outcomes. `None` (section absent) ⇒ no emitter; present ⇒ emission
+    /// to the configured destination (`stderr` the default destination).
+    #[serde(default)]
+    pub audit: Option<crate::audit::AuditCfg>,
     /// Fallback DCQL query sent to the wallet, validated during construction.
     pub dcql: Value,
     /// Internal attribute name -> JSON pointer into the verified claims (for example `/family_name`).
@@ -1000,6 +1006,7 @@ pub fn system_clock() -> Clock {
 /// go-trust behind the receipt cache: a fresh receipt answers without the network, a stale one is refreshed when
 /// the PDP is reachable and used otherwise, a miss needs the PDP, and any failure denies.
 pub struct TrustGate {
+    audit: Option<std::sync::Arc<crate::audit::Audit>>,
     pdp: Arc<dyn PdpClient>,
     key: std::sync::Arc<dyn kryptering::Signer>,
     verifier: Verifier,
@@ -1027,6 +1034,7 @@ impl TrustGate {
         let mut keys = HashMap::new();
         keys.insert(kid.to_owned(), receipt_key);
         Self {
+            audit: None,
             pdp,
             key,
             verifier: Verifier {
@@ -1047,6 +1055,13 @@ impl TrustGate {
 
     pub fn with_no_freshness_ttl(mut self, secs: i64) -> Self {
         self.no_freshness_ttl = secs;
+        self
+    }
+
+    /// The audit emitter shares the receipt signer's key: one Audit instance
+    /// is built at boot and referenced by both the backend and the gate.
+    pub fn with_audit(mut self, audit: std::sync::Arc<crate::audit::Audit>) -> Self {
+        self.audit = Some(audit);
         self
     }
 
@@ -1230,6 +1245,9 @@ pub struct VpBackend {
     clock: Clock,
     status_list_client: Option<Arc<dyn StatusListClient>>,
     zkp: Option<ZkpMode>,
+    /// The SET audit emitter (issue #170): `None` when `[audit]` is
+    /// absent from the config — zero emission, unchanged behavior.
+    audit: Option<crate::audit::Audit>,
 }
 
 struct ZkpMode {
@@ -1669,6 +1687,14 @@ impl VpBackend {
         let crypto_permits = Arc::new(tokio::sync::Semaphore::new(
             cfg.max_concurrent_verifications,
         ));
+        // The audit emitter (issue #170): built from `[audit]` BEFORE `cfg`
+        // and `gate` move into the struct; the gate gets a handle so the
+        // receipt-issuance site emits `receipt:issued` with the same key.
+        let audit = crate::audit::Audit::from_config(&cfg.audit, signer.clone())?;
+        let gate = match &audit {
+            Some(a) => gate.with_audit(std::sync::Arc::new(a.clone())),
+            None => gate,
+        };
         Ok(Self {
             name: name.into(),
             module_base: module_base.into(),
@@ -1687,6 +1713,7 @@ impl VpBackend {
             status_list_client: None,
             zkp: None,
             outcome_sink: None,
+            audit,
         })
     }
 
@@ -1705,6 +1732,7 @@ impl VpBackend {
     ) -> Result<Self> {
         let mode = ZkpMode::new(zcfg, verifier)?;
         let cfg = VpBackendConfig {
+            audit: None,
             dcql: ZkpMode::dcql(&mode.default_profile().cfg),
             attribute_map: BTreeMap::new(),
             subject_pointer: String::new(),
@@ -2256,6 +2284,13 @@ impl VpBackend {
             TerminalOutcome::Done(_) => "ok".to_owned(),
             TerminalOutcome::Failed { code, .. } => code.clone(),
         };
+        if let Some(audit) = &self.audit {
+            audit.vp_outcome(
+                &id,
+                matches!(&decision.outcome, TerminalOutcome::Done(_)),
+                &decision_code,
+            );
+        }
         let finalize_started = std::time::Instant::now();
         let finished = self
             .finish_response(&id, &claim_id, decision.outcome, decision.response)
@@ -3218,6 +3253,9 @@ impl Backend for VpBackend {
             pct(&client_id),
             pct(&request_uri)
         );
+        if let Some(audit) = &self.audit {
+            audit.vp_created(&id, crate::audit::credential_format(&cfg.dcql_query));
+        }
         if dc_api {
             dc_api_response(&self.module_base, &cfg.response_uri, &jar)
         } else if request.requester.as_deref() == Some(ui::QR_REQUESTER) {

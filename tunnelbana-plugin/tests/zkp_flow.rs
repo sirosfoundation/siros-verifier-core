@@ -300,6 +300,7 @@ fn build_full(
         .clone()
         .or_else(|| cfg.profiles.first().map(|profile| profile.query.clone()));
     let base = VpBackendConfig {
+        audit: None,
         dcql: fallback.unwrap_or_else(|| json!({"credentials": [default_query]})),
         attribute_map: BTreeMap::new(),
         subject_pointer: String::new(),
