@@ -5614,8 +5614,8 @@ dependencies = [
 
 [[package]]
 name = "siros-set"
-version = "0.0.1"
-source = "git+https://github.com/sirosfoundation/siros-set?tag=v0.0.1#5c3f4d06d685ebe20efa72e723657b441bb2cab3"
+version = "0.0.2"
+source = "git+https://github.com/sirosfoundation/siros-set?tag=v0.0.2#573c86659fe57c4617fa513bf01066b2b37f2817"
 dependencies = [
  "hex",
  "kryptering 0.8.3",

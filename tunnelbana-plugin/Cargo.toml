@@ -9,7 +9,7 @@ description = "Tunnelbana backend for the SIROS verifier core"
 publish = true
 
 [dependencies]
-siros-set = { git = "https://github.com/sirosfoundation/siros-set", tag = "v0.0.1" }
+siros-set = { git = "https://github.com/sirosfoundation/siros-set", tag = "v0.0.2" }
 siros-verifier-core = { path = "..", version = "0.3.0", default-features = false }
 siros-verifier-zkp = { path = "../zkp", version = "0.3.0" }
 siros-dc-matcher-core = { version = "0.13.0", git = "https://github.com/sirosfoundation/siros-dc-matcher.git", rev = "249b0fbb5af8bc66c5c1748b317ebb69b607e004" }
