@@ -40,6 +40,8 @@ M = [
  ("vp", 'if object\n                .get("payload")\n                .map(|v| !v.is_object())\n                .unwrap_or(true)\n            {', 'if false {', "TS12 entry payload member"),
  ("sd", 'if m.len() != 1 {', 'if false {', "array digest object extra members"),
  ("vp", 'if now >= session.expires_at {', 'if false {', "session expiry", "all"),
+ ("vp", 'let action = credential_issuer_action.unwrap_or(role);', 'let action = role.to_owned();', "309 role-derived sd-jwt action"),
+ ("vp", 'let action = credential_issuer_action.unwrap_or(mdoc_role);', 'let action = mdoc_role.to_owned();', "309 role-derived mdoc action"),
  ("vp", 'if protected.kid.as_deref() != session.enc_key.kid.as_deref() {', 'if false {', "response kid"),
  ("vp", 'if body.get("state").and_then(Value::as_str) != Some(session.state.as_str()) {', 'if false {', "state"),
  ("vp", 'if find(id).is_none() {', 'if false {', "unrequested credential id"),

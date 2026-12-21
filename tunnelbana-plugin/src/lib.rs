@@ -275,6 +275,16 @@ pub struct VpBackendConfig {
     /// go-trust action for mdoc IACA evaluation (defaults to `mdoc-issuer`).
     #[serde(default = "default_mdoc_role")]
     pub mdoc_role: String,
+    /// go-trust#309's role-derived action mode: when present, every
+    /// credential-issuer trust query (sd-jwt and mdoc alike) sends this ONE
+    /// action name and routes in the PDP via
+    /// `action.parameters.credential_types` (the vct / doctype — already
+    /// carried). Absent ⇒ the legacy per-type names (`role` for sd-jwt,
+    /// `mdoc_role` for mdoc). Switch only after the deployment's go-trust
+    /// policies are restated in the `action:` + `credential_types:` shape
+    /// (#309's sequencing: the PDP first, policies second, this third).
+    #[serde(default)]
+    pub credential_issuer_action: Option<String>,
     #[serde(default = "default_ttl")]
     pub request_ttl_secs: i64,
     /// Method advertised for request object retrieval. GET remains the default;
@@ -1738,6 +1748,7 @@ impl VpBackend {
             subject_pointer: String::new(),
             role: mode.cfg.role.clone(),
             mdoc_role: String::new(),
+            credential_issuer_action: None,
             request_ttl_secs: mode.cfg.request_ttl_secs,
             request_uri_method: default_request_uri_method(),
             auth_class_ref: mode.cfg.auth_class_ref.clone(),
@@ -2524,7 +2535,11 @@ impl VpBackend {
         for p in &verified {
             // The query refuses an unbound issuer here (issue #81's
             // derivation) — before go-trust is ever consulted.
-            let q = match p.verified.trust_query(&self.cfg.role, &self.cfg.mdoc_role) {
+            let q = match p.verified.trust_query(
+                &self.cfg.role,
+                &self.cfg.mdoc_role,
+                self.cfg.credential_issuer_action.as_deref(),
+            ) {
                 Ok(query) => query.to_authzen(),
                 Err(e) => {
                     return Decision::failed(e.code(), Response::text(400, "issuer not bound"));

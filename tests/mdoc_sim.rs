@@ -404,6 +404,26 @@ fn mdoc_trust_query_has_gotrusts_shape() {
 }
 
 #[test]
+fn role_derived_action_mode_matches_gotrust_309() {
+    // The mdoc arm of the #309 contract: the doctype routes via
+    // credential_types while ONE role-derived action name is sent.
+    let f = fx();
+    let r = verify(&f, &build(&f, &Spec::default()), false).unwrap();
+    let v = siros_verifier_core::oid4vp::VerifiedCredential::Mdoc(Box::new(
+        r.into_iter().next().unwrap(),
+    ));
+    let q = v
+        .trust_query("pid-provider", "mdoc-issuer", Some("credential-issuer"))
+        .expect("query builds")
+        .to_authzen();
+    assert_eq!(q["action"]["name"], "credential-issuer");
+    assert_eq!(
+        q["action"]["parameters"]["credential_types"],
+        serde_json::json!(["eu.europa.ec.eudi.pid.1"])
+    );
+}
+
+#[test]
 fn non_ascii_date_is_a_format_error_not_a_slicing_panic() {
     rejects(
         Spec {
