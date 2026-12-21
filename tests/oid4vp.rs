@@ -194,7 +194,7 @@ fn happy_path_end_to_end() {
 
     // what the trust layer would send to go-trust
     let q = v
-        .trust_query("https://example.org/roles/pid-issuer", "mdoc-issuer")
+        .trust_query("https://example.org/roles/pid-issuer", "mdoc-issuer", None)
         .expect("the issuer binds")
         .to_authzen();
     assert_eq!(
@@ -209,6 +209,54 @@ fn happy_path_end_to_end() {
         json!(["urn:eudi:pid:1"])
     );
     let _ = &w.issuer_cert;
+}
+
+#[test]
+fn role_derived_action_mode_matches_gotrust_309() {
+    // The #309 contract: `credential_issuer_action = Some("credential-issuer")`
+    // makes the sd-jwt arm send the one role-derived action name; the vct
+    // routes via action.parameters.credential_types (already carried). The
+    // mdoc arm is exercised in mdoc_sim's twin test.
+    let w = world();
+    let (jar, session) = start(&w, dcql(&["given_name", "family_name"]));
+
+    let sel = [
+        disclosure_idx(&w, "given_name"),
+        disclosure_idx(&w, "family_name"),
+    ];
+    let jwe = wallet_respond(
+        &jar,
+        &w.holder,
+        &[WalletCredential {
+            id: "pid",
+            issued: &w.issued,
+            disclose: &sel,
+        }],
+        NOW,
+    )
+    .unwrap();
+    let res = process_response(&session, &jwe, NOW + 5, &X5cLeaf).unwrap();
+
+    // The default (None) keeps the legacy per-type name:
+    let legacy = res[0]
+        .verified
+        .trust_query("pid-provider", "mdoc-issuer", None)
+        .expect("the issuer binds")
+        .to_authzen();
+    assert_eq!(legacy["action"]["name"], "pid-provider");
+
+    // The role-derived mode: ONE action name, the vct routes.
+    let q = res[0]
+        .verified
+        .trust_query("pid-provider", "mdoc-issuer", Some("credential-issuer"))
+        .expect("the issuer binds")
+        .to_authzen();
+    assert_eq!(q["action"]["name"], "credential-issuer");
+    assert_eq!(
+        q["action"]["parameters"]["credential_types"],
+        json!(["urn:eudi:pid:1"])
+    );
+    assert_ne!(q["action"]["name"], "pid-provider");
 }
 
 #[test]
@@ -973,7 +1021,7 @@ fn mdoc_redirect_and_dc_api_verify_with_their_own_handovers() {
             "Svensson"
         );
         let trust = credential
-            .trust_query("pid-provider", "mdoc-issuer")
+            .trust_query("pid-provider", "mdoc-issuer", None)
             .expect("the issuer binds")
             .to_authzen();
         assert_eq!(trust["action"]["name"], "mdoc-issuer");
@@ -1584,7 +1632,7 @@ mod issuer_binding {
             .expect("the presentation verifies cryptographically");
         let query = verified[0]
             .verified
-            .trust_query("pid-provider", "mdoc-issuer")
+            .trust_query("pid-provider", "mdoc-issuer", None)
             .expect("the query derives from the leaf");
         assert_eq!(
             query.subject_id, "https://issuer-b.example",
@@ -1664,7 +1712,7 @@ mod issuer_binding {
             .expect("the presentation verifies cryptographically");
         let query = verified[0]
             .verified
-            .trust_query("pid-provider", "mdoc-issuer")
+            .trust_query("pid-provider", "mdoc-issuer", None)
             .expect("the query derives from the leaf");
         // A TLS leaf is not the issuer it names: the identity sent to
         // go-trust is the leaf's own — a per-role registry policy
@@ -1713,7 +1761,7 @@ mod issuer_binding {
             .expect("a SAN-less issuer verifies (the binding is the hash)");
         let query = verified[0]
             .verified
-            .trust_query("pid-provider", "mdoc-issuer")
+            .trust_query("pid-provider", "mdoc-issuer", None)
             .expect("no SANs to mismatch: not refused");
         let id = query.subject_id;
         assert!(

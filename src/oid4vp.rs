@@ -244,17 +244,34 @@ impl VerifiedCredential {
         }
     }
 
-    pub fn trust_query(&self, role: &str, mdoc_role: &str) -> Result<TrustQuery> {
+    pub fn trust_query(
+        &self,
+        role: &str,
+        mdoc_role: &str,
+        credential_issuer_action: Option<&str>,
+    ) -> Result<TrustQuery> {
         match self {
             // The query's subject is the BOUND identity (issue #81): the
             // leaf-derived one, never raw `iss` — so go-trust's name-vs-
             // leaf policy applies to the true signer (go-trust #270).
-            Self::SdJwt(verified) => TrustQuery::for_issuer(&verified.issuer, role, &verified.vct),
-            Self::Mdoc(verified) => Ok(TrustQuery::for_mdoc_issuer(
-                &verified.issuer,
-                mdoc_role,
-                &verified.doc_type,
-            )),
+            // go-trust#309's role-derived mode: one action name for every
+            // credential-issuer query, with the credential type doing the
+            // routing in the PDP via action.parameters.credential_types.
+            // `None` keeps the legacy per-type names (role for sd-jwt,
+            // mdoc_role for mdoc) — the default until deployments restate
+            // their policies in the action+credential_types shape.
+            Self::SdJwt(verified) => {
+                let action = credential_issuer_action.unwrap_or(role);
+                TrustQuery::for_issuer(&verified.issuer, action, &verified.vct)
+            }
+            Self::Mdoc(verified) => {
+                let action = credential_issuer_action.unwrap_or(mdoc_role);
+                Ok(TrustQuery::for_mdoc_issuer(
+                    &verified.issuer,
+                    action,
+                    &verified.doc_type,
+                ))
+            }
         }
     }
 

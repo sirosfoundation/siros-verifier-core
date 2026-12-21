@@ -91,6 +91,7 @@ Both platform channels in one [`SecretProvider`]: `_env` references resolve thro
 | `subject_pointer` | `String` |  | Pointer of the claim used as `subject_id`. |
 | `role` | `String` |  | go-trust `action.name` for issuers of this backend. |
 | `mdoc_role` | `String` | `default_mdoc_role()` |  |
+| `credential_issuer_action` | `Option<String>` | field default |  |
 | `request_ttl_secs` | `i64` | `default_ttl()` |  |
 | `request_uri_method` | `String` | `default_request_uri_method()` |  |
 | `auth_class_ref` | `Option<String>` | field default |  |
