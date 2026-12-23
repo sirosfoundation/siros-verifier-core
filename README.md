@@ -26,6 +26,30 @@ over AuthZEN.**
 BBS and predicate-only ZK requests are not part of the supported profile and
 fail closed.
 
+### Push presentation (wallet-initiated, no request object)
+
+For the NO BU3 scenario 2b M2M flow (Annex 3's assertion model), the
+`push_verify` module verifies a presentation the holder **pushes** without a
+verifier request object: the holder self-generates the nonce and key-binds its
+credentials to `(verifier audience, nonce)`, and the verifier accepts it under
+the `caller_nonce` / CS-15 §5.6 assertion model. `push_verify::verify_push`
+parses the `oid4vp.push` assertion, checks it is addressed to this verifier,
+and cryptographically verifies each SD-JWT presentation (issuer signature,
+disclosures, and the KB-JWT bound to audience/nonce with a freshness window),
+fail-closed. Issuer **trust** (go-trust over AuthZEN) and the **sealed
+decision receipt** (`receipt::issue`, over `push_verify::decision_request`)
+are the service layer's to apply; the core pins no trust of its own.
+
+The deployed gateway serves this as **`POST /verification/push`** (TLS, JSON):
+the holder submits the `oid4vp.push` assertion and receives
+`{ accepted, receipt, credentials }` **synchronously** — the `receipt` is the
+sealed decision receipt (`authzen-decision+jwt`), returned as the response to
+the submission exactly as Annex 3 describes. The endpoint verifies with
+`verify_push`, resolves each issuer key by `/.well-known/jwt-vc-issuer` JWKS
+discovery (with an `x5c` fallback — the same `fetch_issuer_jwks` the
+request-initiated flow uses), and seals the PDP's decision with the same
+`TrustGate`. It is served only when the verifier deployment is configured.
+
 ## Choose an integration
 
 ### 1. Deploy the verifier gateway

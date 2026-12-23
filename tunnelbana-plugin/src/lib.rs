@@ -719,7 +719,7 @@ impl PdpClient for HttpPdp {
 /// the preload only ever grows from successes, and a token whose key never
 /// arrived fails closed at resolution with the missing-key error.
 #[cfg(feature = "http")]
-async fn fetch_issuer_jwks(
+pub async fn fetch_issuer_jwks(
     hints: HashSet<(String, String, String)>,
 ) -> siros_verifier_core::sdjwt::IssuerJwksPreloaded {
     use siros_verifier_core::sdjwt::IssuerJwksPreloaded;
@@ -1125,6 +1125,50 @@ impl TrustGate {
             .put(request, jws)
             .map_err(|e| e.to_string())?;
         Ok(r.decision)
+    }
+
+    /// Evaluate `request` and return the sealed decision receipt as a JWS,
+    /// together with the decision — for a caller that must hand the receipt
+    /// back (e.g. the synchronous push-presentation endpoint, where the sealed
+    /// receipt is the response to the submission). Like [`Self::refresh`] it
+    /// evaluates the PDP, issues the receipt over the exact request, and
+    /// self-verifies it before returning; it also caches it so a following
+    /// [`Self::permits`] on the same request is a fresh hit. Fail-closed: a PDP
+    /// error propagates (no stale fallback — the receipt must reflect THIS
+    /// evaluation).
+    pub async fn issue_receipt(
+        &self,
+        request: &Value,
+        now: i64,
+    ) -> std::result::Result<(bool, String), String> {
+        let raw = self.pdp.evaluate(request).await?;
+        let answer = parse_authzen_response(&raw)?;
+        let pol = IssuePolicy {
+            iss: &self.iss,
+            aud: &self.aud,
+            kid: &self.kid,
+            pdp: &self.pdp_id,
+            max_ttl: if answer.trust_data.is_empty() {
+                self.max_ttl.min(self.no_freshness_ttl)
+            } else {
+                self.max_ttl
+            },
+            deny_ttl: 300,
+            refresh_num: 1,
+            refresh_den: 2,
+        };
+        let jws = receipt::issue(self.key.as_ref(), &pol, request, &answer, now)
+            .map_err(|e| e.to_string())?;
+        let r = self
+            .verifier
+            .verify(&jws, request, now)
+            .map_err(|e| e.to_string())?;
+        self.cache
+            .lock()
+            .expect("cache")
+            .put(request, jws.clone())
+            .map_err(|e| e.to_string())?;
+        Ok((r.decision, jws))
     }
 }
 

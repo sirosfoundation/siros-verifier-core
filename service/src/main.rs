@@ -210,6 +210,14 @@ async fn run_service() -> std::io::Result<()> {
                     web::post().to(siros_verifier_service::wmp_channel::post_message),
                 );
         }
+        // The synchronous push-presentation endpoint — served only when the
+        // deployment published its state (see build_openid4vp_backend).
+        if siros_verifier_service::push_endpoint::push_state().is_some() {
+            app = app.route(
+                "/verification/push",
+                web::post().to(siros_verifier_service::push_endpoint::post_push),
+            );
+        }
         app.default_service(web::to(http::handle))
     })
     .bind(&bind)?
@@ -707,8 +715,8 @@ async fn build_openid4vp_backend(
         )
     };
     let gate = TrustGate::new(
-        pdp,
-        receipt_signer,
+        pdp.clone(),
+        receipt_signer.clone(),
         receipt_verifying_key,
         deployment.receipt_key_id(),
         deployment.receipt_issuer(),
@@ -717,6 +725,40 @@ async fn build_openid4vp_backend(
         deployment.max_receipt_ttl_secs(),
     )
     .with_no_freshness_ttl(deployment.max_receipt_ttl_secs());
+
+    // The push-presentation endpoint shares the same PDP, receipt signer, and
+    // policy — a second gate (its own cache) so the synchronous
+    // POST /verification/push can seal a receipt without contending with the
+    // request-initiated flow's gate (which is moved into the backend below).
+    // verifier_id is this verifier's x509_san_dns identity (its own host) — the
+    // audience the holder binds the pushed presentation to.
+    let push_gate = TrustGate::new(
+        pdp,
+        receipt_signer,
+        siros_verifier_core::receipt::ReceiptKey::from_jwk(&serde_json::to_value(&receipt_public)?)?,
+        deployment.receipt_key_id(),
+        deployment.receipt_issuer(),
+        deployment.receipt_audience(),
+        deployment.pdp_id(),
+        deployment.max_receipt_ttl_secs(),
+    )
+    .with_no_freshness_ttl(deployment.max_receipt_ttl_secs());
+    let verifier_host = cfg
+        .base_url
+        .split("://")
+        .nth(1)
+        .unwrap_or(cfg.base_url.as_str())
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_owned();
+    siros_verifier_service::push_endpoint::set_push_state(std::sync::Arc::new(
+        siros_verifier_service::push_endpoint::PushState {
+            trust_gate: std::sync::Arc::new(push_gate),
+            verifier_id: format!("x509_san_dns:{verifier_host}"),
+            max_age_secs: 300,
+        },
+    ));
     let previous_masters: Vec<&[u8]> = cfg
         .previous_state_encryption_keys
         .iter()
