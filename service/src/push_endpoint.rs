@@ -11,24 +11,48 @@
 //! 1. parse the `oid4vp.push` assertion,
 //! 2. [`push_verify::verify_push`] — crypto-verify each SD-JWT presentation and
 //!    its KB binding to `(this verifier, holder nonce)` (fail-closed),
-//! 3. [`push_verify::decision_request`] → [`TrustGate::issue_receipt`] — the PDP
-//!    (go-trust/AuthZEN) decides issuer trust and the gate seals the answer,
-//! 4. return `{ accepted, receipt, credentials }` — the receipt is the sealed
-//!    JWS the holder keeps for non-repudiation.
+//! 3. per credential, [`TrustGate::verify_status`] checks the Token Status List
+//!    reference (fetch, trust the signer, read the revocation bit) — a revoked
+//!    or unresolvable status fails the whole push,
+//! 4. [`push_verify::trust_request`] → [`TrustGate::issue_receipt`], per
+//!    credential — the PDP (go-trust/AuthZEN) decides issuer trust under the
+//!    evidence-bound `TrustQuery` and the gate seals the answer,
+//! 5. return `{ accepted, credentials: [{ query_id, vct, iss, accepted, receipt }] }`
+//!    — each `receipt` is the sealed JWS the holder keeps for non-repudiation,
+//!    and `accepted` is true only when every credential was accepted.
 //!
-//! The issuer key is resolved from the presentation's `x5c` ([`X5cLeaf`]):
-//! crypto under the leaf key, **trust** under the PDP — never the header's own
-//! chain. The endpoint's state is published once at startup via
-//! [`set_push_state`] (the `set_ready_store` pattern), so the route is served
-//! only when the `[wmp]`/verifier deployment wired it.
+//! A bounded per-client fixed-window rate limit sheds floods before any work.
+//!
+//! Issuer keys are resolved by `/.well-known/jwt-vc-issuer` JWKS discovery
+//! (x5c fallback) — crypto under the resolved key, **trust** under the PDP.
+//! Only SD-JWT presentations are supported; an mdoc in `vp_token` fails closed
+//! at verify. The endpoint is **opt-in**: its state is published at startup
+//! only when the deployment enables it (`SIROS_VERIFIER_PUSH_ENABLED` +
+//! `SIROS_VERIFIER_PUSH_AUDIENCE`), via [`set_push_state`] (the
+//! `set_ready_store` pattern), so the route is not served otherwise.
+//! A replay guard refuses a nonce already accepted within its freshness window.
 
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
-use actix_web::{web, HttpResponse};
+use actix_web::{web, HttpRequest, HttpResponse};
 use serde_json::json;
 
 use siros_verifier_core::push_verify;
 use siros_verifier_core_tunnelbana::{fetch_issuer_jwks, TrustGate};
+
+/// The content-type the holder submits a push under.
+const PUSH_CONTENT_TYPE: &str = "application/oid4vp-push+json";
+/// The most distinct issuer hints a single push may carry — a cap enforced
+/// before any JWKS fetch, so an outsized push can't fan out network calls.
+const MAX_ISSUER_HINTS: usize = 8;
+/// A ceiling on the replay cache so a flood of distinct nonces can't grow it
+/// unbounded; past it, expired entries are purged and, failing that, the
+/// oldest window is dropped.
+const MAX_REPLAY_ENTRIES: usize = 16_384;
+/// How many push verifications may run on the blocking pool at once — bounds
+/// the CPU-bound work so a burst can't starve the async workers or the pool.
+const MAX_CONCURRENT_VERIFICATIONS: usize = 8;
 
 /// The push endpoint's dependencies, published once at startup.
 pub struct PushState {
@@ -40,6 +64,9 @@ pub struct PushState {
     pub verifier_id: String,
     /// The KB-JWT freshness window (seconds) for the holder-supplied nonce.
     pub max_age_secs: i64,
+    /// The issuer role the trust query asks go-trust about (`action.name`); it
+    /// must match the issuer role the go-trust policy keys on.
+    pub role: String,
 }
 
 static PUSH_STATE: OnceLock<Arc<PushState>> = OnceLock::new();
@@ -55,6 +82,13 @@ pub fn push_state() -> Option<Arc<PushState>> {
     PUSH_STATE.get().cloned()
 }
 
+static VERIFY_PERMITS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+
+/// The bounded permit pool for CPU-bound verifications on the blocking pool.
+fn verify_permits() -> &'static Arc<tokio::sync::Semaphore> {
+    VERIFY_PERMITS.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_VERIFICATIONS)))
+}
+
 fn now_unix() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -62,19 +96,157 @@ fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
+/// A bounded, in-memory seen-nonce cache (the `set_ready_store`-style
+/// singleton). A nonce is recorded only on an accepting receipt, and a repeat
+/// within its freshness window is refused — so a captured push cannot be
+/// replayed to mint fresh receipts while its KB-JWT is still fresh.
+#[derive(Default)]
+struct ReplayCache {
+    /// `nonce` -> unix expiry (the freshness window's end).
+    seen: Mutex<HashMap<String, i64>>,
+}
+
+static REPLAY: OnceLock<ReplayCache> = OnceLock::new();
+
+fn replay() -> &'static ReplayCache {
+    REPLAY.get_or_init(ReplayCache::default)
+}
+
+impl ReplayCache {
+    /// Has this nonce been accepted within its still-valid window?
+    fn is_seen(&self, nonce: &str, now: i64) -> bool {
+        let mut seen = self.seen.lock().expect("replay cache");
+        seen.retain(|_, &mut expiry| expiry > now);
+        seen.contains_key(nonce)
+    }
+
+    /// Record an accepted nonce until `now + ttl`.
+    fn record(&self, nonce: &str, now: i64, ttl: i64) {
+        let mut seen = self.seen.lock().expect("replay cache");
+        seen.retain(|_, &mut expiry| expiry > now);
+        if seen.len() >= MAX_REPLAY_ENTRIES {
+            // Already purged expired above; drop the soonest-expiring entry to
+            // stay bounded rather than refuse service.
+            if let Some(oldest) = seen.iter().min_by_key(|(_, &e)| e).map(|(k, _)| k.clone()) {
+                seen.remove(&oldest);
+            }
+        }
+        seen.insert(nonce.to_owned(), now + ttl);
+    }
+}
+
+/// The fixed rate-limit window (seconds).
+const RATE_LIMIT_WINDOW_SECS: i64 = 60;
+/// Default pushes allowed per client per window; override with
+/// `SIROS_VERIFIER_PUSH_RATE_PER_MIN` (0 disables the limit entirely).
+const RATE_LIMIT_DEFAULT_PER_WINDOW: u32 = 60;
+/// A ceiling on the rate table, bounded like the replay cache.
+const MAX_RATE_ENTRIES: usize = 16_384;
+
+/// A bounded, in-memory per-client fixed-window rate limiter. The verify path
+/// is deliberately expensive (issuer-key discovery, signature checks, a PDP
+/// round-trip per credential); without a limit one client could drive that
+/// cost unbounded. Keyed by the forwarded client address, so it is per-client
+/// only behind a proxy that sets a trustworthy `X-Forwarded-For`.
+struct RateLimiter {
+    /// Requests allowed per window; 0 disables.
+    per_window: u32,
+    window_secs: i64,
+    /// client key -> (window start unix, count so far this window).
+    table: Mutex<HashMap<String, (i64, u32)>>,
+}
+
+static RATE: OnceLock<RateLimiter> = OnceLock::new();
+
+fn rate_limiter() -> &'static RateLimiter {
+    RATE.get_or_init(|| {
+        let per_window = std::env::var("SIROS_VERIFIER_PUSH_RATE_PER_MIN")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or(RATE_LIMIT_DEFAULT_PER_WINDOW);
+        RateLimiter {
+            per_window,
+            window_secs: RATE_LIMIT_WINDOW_SECS,
+            table: Mutex::new(HashMap::new()),
+        }
+    })
+}
+
+impl RateLimiter {
+    /// `true` if the request is within budget, `false` if the client is over it.
+    /// A disabled limiter (`per_window == 0`) always allows.
+    fn check(&self, key: &str, now: i64) -> bool {
+        if self.per_window == 0 {
+            return true;
+        }
+        let mut table = self.table.lock().expect("rate table");
+        // Drop fully-rolled-over windows so the table stays bounded.
+        table.retain(|_, &mut (start, _)| now - start < self.window_secs);
+        if table.len() >= MAX_RATE_ENTRIES && !table.contains_key(key) {
+            // The table is full of live windows — fail closed for a new client
+            // rather than grow without bound.
+            return false;
+        }
+        let entry = table.entry(key.to_owned()).or_insert((now, 0));
+        if now - entry.0 >= self.window_secs {
+            *entry = (now, 0);
+        }
+        if entry.1 >= self.per_window {
+            return false;
+        }
+        entry.1 += 1;
+        true
+    }
+}
+
 /// `POST /verification/push` — verify a pushed presentation and return the
 /// sealed decision receipt synchronously.
-pub async fn post_push(body: web::Bytes) -> HttpResponse {
+pub async fn post_push(req: HttpRequest, body: web::Bytes) -> HttpResponse {
     let Some(state) = push_state() else {
         return HttpResponse::ServiceUnavailable()
             .json(json!({ "error": "the push endpoint is not configured" }));
     };
 
-    // 1. Parse.
+    let now = now_unix();
+
+    // Per-client rate limit (fixed window), before any parsing or crypto so a
+    // flood is shed cheaply. The client is the forwarded peer address — per
+    // client only behind a proxy that sets a trustworthy X-Forwarded-For
+    // (see the README); otherwise it degrades to a single global bucket.
+    let client_key = req
+        .connection_info()
+        .realip_remote_addr()
+        .unwrap_or("unknown")
+        .to_owned();
+    if !rate_limiter().check(&client_key, now) {
+        return HttpResponse::TooManyRequests()
+            .insert_header(("Retry-After", RATE_LIMIT_WINDOW_SECS.to_string()))
+            .json(json!({ "error": "rate limit exceeded; retry later" }));
+    }
+
+    // Enforce the push content-type (the `+json` structured suffix).
+    let content_type = req
+        .headers()
+        .get(actix_web::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !content_type.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case(PUSH_CONTENT_TYPE) {
+        return HttpResponse::UnsupportedMediaType()
+            .json(json!({ "error": format!("expected content-type {PUSH_CONTENT_TYPE}") }));
+    }
+
+    // 1. Parse (strict JSON).
     let assertion = match push_verify::parse(&body) {
         Ok(a) => a,
         Err(e) => return HttpResponse::BadRequest().json(json!({ "error": e.to_string() })),
     };
+
+    // Replay guard: a nonce accepted within its still-valid window cannot be
+    // resubmitted (it would otherwise mint a fresh receipt for captured bytes).
+    if replay().is_seen(&assertion.nonce, now) {
+        return HttpResponse::Conflict()
+            .json(json!({ "error": "this nonce was already accepted (replay)" }));
+    }
 
     // 2. Resolve the issuer keys: discover each presentation's issuer
     // (/.well-known/jwt-vc-issuer) and fetch its JWKS — the same resolver the
@@ -93,39 +265,124 @@ pub async fn post_push(body: web::Bytes) -> HttpResponse {
             }
         }
     }
+    // Cap the distinct issuer hints before any fetch, so an outsized push
+    // can't drive a fan-out of network calls.
+    if hints.len() > MAX_ISSUER_HINTS {
+        return HttpResponse::BadRequest()
+            .json(json!({ "error": "too many distinct credential issuers in one push" }));
+    }
     let resolver = fetch_issuer_jwks(hints).await;
 
-    // 3. Crypto-verify (fail-closed): issuer signature, disclosures, and the KB
-    // bound to (this verifier, holder nonce). Trust is the PDP's call next.
-    let now = now_unix();
-    let verified = match push_verify::verify_push(
-        &assertion,
-        &state.verifier_id,
-        &resolver,
-        now,
-        state.max_age_secs,
-    ) {
-        Ok(v) => v,
-        Err(e) => return HttpResponse::BadRequest().json(json!({ "error": e.to_string() })),
+    // 3. Crypto-verify on the blocking pool (CPU-bound; a bounded permit keeps
+    // a burst of pushes from starving the async workers). Fail-closed: issuer
+    // signature, disclosures, and the KB bound to (this verifier, holder nonce).
+    let assertion_v = assertion.clone();
+    let verifier_id = state.verifier_id.clone();
+    let max_age = state.max_age_secs;
+    let permit = verify_permits()
+        .clone()
+        .acquire_owned()
+        .await
+        .expect("verify semaphore is never closed");
+    let verify_result = actix_web::rt::task::spawn_blocking(move || {
+        let _permit = permit; // held until the verification finishes
+        push_verify::verify_push(&assertion_v, &verifier_id, &resolver, now, max_age)
+    })
+    .await;
+    let verified = match verify_result {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => return HttpResponse::BadRequest().json(json!({ "error": e.to_string() })),
+        Err(_) => {
+            return HttpResponse::InternalServerError()
+                .json(json!({ "error": "the verification task failed" }))
+        }
     };
 
-    // 4. Trust decision + sealed receipt over the canonical request.
-    let request = push_verify::decision_request(&verified, &assertion.audience, &assertion.nonce);
-    match state.trust_gate.issue_receipt(&request, now).await {
-        Ok((accepted, receipt)) => {
-            let credentials: Vec<_> = verified
-                .iter()
-                .map(|c| json!({ "query_id": c.query_id, "vct": c.vct, "iss": c.iss }))
-                .collect();
-            // The sealed receipt is returned either way (non-repudiation);
-            // `accepted` carries the decision.
-            HttpResponse::Ok().json(json!({
-                "accepted": accepted,
-                "receipt": receipt,
-                "credentials": credentials,
-            }))
+    // 4. Trust + sealed receipt per credential. Each issuer is judged by
+    // go-trust under its evidence-bound TrustQuery (not a bare `iss`), and a
+    // receipt is sealed over that query — binding the presentation bytes via
+    // context. ALL credentials must be accepted for the push to be accepted;
+    // every sealed receipt is returned.
+    let mut all_accepted = true;
+    let mut credentials = Vec::with_capacity(verified.len());
+    for c in &verified {
+        // Revocation precedes acceptance: resolve and check the credential's
+        // Token Status List reference (fetch the list, trust its signer, read
+        // the bit). A revoked, unverifiable, or unresolvable status fails the
+        // WHOLE push, fail-closed — never sealing an accepting receipt first.
+        if let Err(code) = state.trust_gate.verify_status(c.status.as_ref(), now).await {
+            let http = match code.as_str() {
+                "credential_revoked" | "status_list_signer_not_trusted" => 403,
+                "invalid_status_list" => 400,
+                _ => 503, // status_list_unavailable, trust_unavailable
+            };
+            return HttpResponse::build(
+                actix_web::http::StatusCode::from_u16(http)
+                    .unwrap_or(actix_web::http::StatusCode::SERVICE_UNAVAILABLE),
+            )
+            .json(json!({ "accepted": false, "query_id": c.query_id, "error": code }));
         }
-        Err(e) => HttpResponse::InternalServerError()
-            .json(json!({ "error": format!("the trust decision failed: {e}") })),
+        let request = match push_verify::trust_request(c, &state.role, &assertion.nonce) {
+            Ok(r) => r,
+            Err(e) => return HttpResponse::BadRequest().json(json!({ "error": e.to_string() })),
+        };
+        match state.trust_gate.issue_receipt(&request, now).await {
+            Ok((accepted, receipt)) => {
+                all_accepted &= accepted;
+                credentials.push(json!({
+                    "query_id": c.query_id,
+                    "vct": c.vct,
+                    "iss": c.iss,
+                    "accepted": accepted,
+                    "receipt": receipt,
+                }));
+            }
+            Err(e) => {
+                return HttpResponse::InternalServerError()
+                    .json(json!({ "error": format!("the trust decision failed: {e}") }))
+            }
+        }
+    }
+
+    // Record the nonce only on overall acceptance (a replay is refused above).
+    if all_accepted {
+        replay().record(&assertion.nonce, now, state.max_age_secs.max(1));
+    }
+    HttpResponse::Ok().json(json!({
+        "accepted": all_accepted,
+        "credentials": credentials,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn limiter(per_window: u32) -> RateLimiter {
+        RateLimiter {
+            per_window,
+            window_secs: 60,
+            table: Mutex::new(HashMap::new()),
+        }
+    }
+
+    #[test]
+    fn rate_limit_allows_budget_then_refuses_then_rolls_over() {
+        let rl = limiter(2);
+        assert!(rl.check("a", 1_000)); // 1st
+        assert!(rl.check("a", 1_001)); // 2nd
+        assert!(!rl.check("a", 1_002)); // over budget in the same window
+        // A different client has an independent budget.
+        assert!(rl.check("b", 1_002));
+        // Once the window fully rolls over, the client is allowed again.
+        assert!(rl.check("a", 1_000 + 60));
+    }
+
+    #[test]
+    fn rate_limit_zero_disables_the_limit() {
+        let rl = limiter(0);
+        for t in 0..1_000 {
+            assert!(rl.check("a", t));
+        }
     }
 }

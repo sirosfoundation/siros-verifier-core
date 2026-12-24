@@ -1027,6 +1027,13 @@ pub struct TrustGate {
     max_ttl: i64,
     no_freshness_ttl: i64,
     cache: Mutex<Cache>,
+    /// Optional Token Status List resolver. When set, [`TrustGate::verify_status`]
+    /// fetches and checks a credential's revocation reference; when unset, a
+    /// credential that carries a status reference is refused fail-closed.
+    status_list_client: Option<Arc<dyn StatusListClient>>,
+    /// Which key carrier the status-list token's signer is resolved by — the
+    /// same policy the request-initiated flow applies.
+    status_list_key_source: StatusListKeySource,
 }
 
 impl TrustGate {
@@ -1060,7 +1067,74 @@ impl TrustGate {
             max_ttl,
             no_freshness_ttl: 300,
             cache: Mutex::new(Cache::new(60)),
+            status_list_client: None,
+            status_list_key_source: StatusListKeySource::default(),
         }
+    }
+
+    /// Give the gate a status-list resolver so [`TrustGate::verify_status`] can
+    /// check revocation. `key_source` SHOULD match the request-initiated flow's
+    /// so both halves resolve a status-list signer's key the same way.
+    pub fn with_status_list(
+        mut self,
+        client: Arc<dyn StatusListClient>,
+        key_source: StatusListKeySource,
+    ) -> Self {
+        self.status_list_client = Some(client);
+        self.status_list_key_source = key_source;
+        self
+    }
+
+    /// Resolve and check a credential's Token Status List reference. `Ok(())`
+    /// means not revoked — either the credential carries no reference, or the
+    /// list was fetched, its signer trusted, and the bit read as valid. `Err`
+    /// is a stable refusal reason (`status_list_unavailable`,
+    /// `invalid_status_list`, `status_list_signer_not_trusted`,
+    /// `trust_unavailable`, `credential_revoked`). Fail-closed: a reference
+    /// with no configured resolver is refused, never ignored.
+    pub async fn verify_status(
+        &self,
+        reference: Option<&siros_verifier_core::sdjwt::StatusRef>,
+        now: i64,
+    ) -> std::result::Result<(), String> {
+        let Some(reference) = reference else {
+            return Ok(());
+        };
+        let Some(client) = &self.status_list_client else {
+            return Err("status_list_unavailable".into());
+        };
+        let token = client.fetch(&reference.uri).await.map_err(|e| {
+            // The URI may carry a per-credential identifier — operator log only.
+            tracing::warn!(error = %e, uri = %reference.uri, "push status list fetch failed");
+            "status_list_unavailable".to_string()
+        })?;
+        let resolver = StatusListKeyResolver {
+            source: self.status_list_key_source,
+        };
+        let token =
+            siros_verifier_core::status_list::verify_token(&token, &reference.uri, &resolver, now)
+                .map_err(|e| {
+                    tracing::warn!(error = %e, "push status list token rejected");
+                    "invalid_status_list".to_string()
+                })?;
+        let status =
+            siros_verifier_core::status_list::status_at(&token, reference).map_err(|e| {
+                tracing::warn!(error = %e, "push status list lookup failed");
+                "invalid_status_list".to_string()
+            })?;
+        // The status-list signer is judged like any other issuer (go-trust #270
+        // / #81): the token's `iss` names the list, and the signer's own
+        // certificate policy is the role policy.
+        let query = TrustQuery::for_status_list_signer(&token.issuer);
+        match self.permits(&query.to_authzen(), now).await {
+            Ok(true) => {}
+            Ok(false) => return Err("status_list_signer_not_trusted".into()),
+            Err(_) => return Err("trust_unavailable".into()),
+        }
+        if status != 0 {
+            return Err("credential_revoked".into());
+        }
+        Ok(())
     }
 
     pub fn with_no_freshness_ttl(mut self, secs: i64) -> Self {

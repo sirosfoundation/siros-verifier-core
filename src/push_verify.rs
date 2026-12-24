@@ -23,13 +23,15 @@
 //! acceptance. Issuer **trust** and the **sealed receipt** are deliberately NOT
 //! here: trust is a policy decision (go-trust over AuthZEN) and the receipt is
 //! signed with the verifier's key — both belong to the transport/service layer,
-//! which calls [`decision_request`] and [`crate::receipt::issue`]. The key
+//! which calls [`trust_request`] and [`crate::receipt::issue`]. The key
 //! resolver is injected so this core pins no trust of its own.
 
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use crate::sdjwt::{self, HolderBinding, IssuerKeyResolver, VerifyParams};
+use crate::sdjwt::{
+    self, HolderBinding, IssuerEvidence, IssuerKeyResolver, StatusRef, VerifyParams,
+};
 
 /// The content-type the holder delivers the push under, and the `type` member.
 pub const PUSH_CONTENT_TYPE: &str = "application/oid4vp-push+json";
@@ -66,10 +68,25 @@ pub struct VerifiedCredential {
     pub query_id: String,
     /// The credential type (`vct`).
     pub vct: String,
-    /// The issuer identifier (from the issuer-signed JWT).
+    /// The issuer identifier (from the issuer-signed JWT) — for display.
     pub iss: String,
+    /// The issuer's verified evidence (leaf chain and/or key). The trust
+    /// decision binds the subject identity to THIS, never to the raw `iss`
+    /// (the `TrustQuery` discipline), so the caller builds the trust query
+    /// from it rather than from `iss`.
+    pub issuer_evidence: IssuerEvidence,
     /// The verified, disclosed claims.
     pub claims: Map<String, Value>,
+    /// base64url(SHA-256) over the exact compact presentation bytes. Carried
+    /// into the decision request so the sealed receipt binds *this* submission,
+    /// not merely its issuer and type.
+    pub presentation_sha256: String,
+    /// The credential's Token Status List reference (`status.status_list`), when
+    /// it carries one. The caller MUST resolve and check it (fetch the list,
+    /// verify its signer's trust, read the revocation bit) before accepting —
+    /// the crypto core does no I/O, so revocation is the transport layer's to
+    /// enforce, fail-closed.
+    pub status: Option<StatusRef>,
 }
 
 /// Why a push was refused. Every variant is a hard refusal — there is no
@@ -108,9 +125,12 @@ impl std::fmt::Display for VerifyError {
 
 impl std::error::Error for VerifyError {}
 
-/// Parse an `oid4vp.push` assertion from the delivered body bytes.
+/// Parse an `oid4vp.push` assertion from the delivered body bytes. Strict
+/// JSON (`json_strict`): a duplicate key is rejected rather than silently
+/// taking the last value, so a push cannot smuggle a second `audience`/`nonce`.
 pub fn parse(body: &[u8]) -> Result<PushAssertion, VerifyError> {
-    serde_json::from_slice(body).map_err(|e| VerifyError::Malformed(e.to_string()))
+    let value = crate::json_strict::from_slice(body).map_err(|e| VerifyError::Malformed(e.to_string()))?;
+    serde_json::from_value(value).map_err(|e| VerifyError::Malformed(e.to_string()))
 }
 
 /// Verify a pushed presentation under the assertion model. Returns the verified
@@ -176,32 +196,53 @@ pub fn verify_push(
                     error: e.to_string(),
                 }
             })?;
+            let presentation_sha256 = {
+                use sha2::Digest as _;
+                crate::b64u(sha2::Sha256::digest(presentation.as_bytes()).as_slice())
+            };
+            let issuer_evidence = cv.issuer;
             verified.push(VerifiedCredential {
                 query_id: query_id.clone(),
                 vct: cv.vct,
-                iss: cv.issuer.iss,
+                iss: issuer_evidence.iss.clone(),
+                issuer_evidence,
                 claims: cv.claims,
+                presentation_sha256,
+                status: cv.status,
             });
         }
     }
     Ok(verified)
 }
 
-/// The canonical request an acceptance decision — and its sealed receipt
-/// ([`crate::receipt::issue`]) — binds to: the action, this verifier, the
-/// challenge, and the verified credentials by issuer and type. The service
-/// layer evaluates trust over this, then seals the go-trust answer against it.
-pub fn decision_request(verified: &[VerifiedCredential], audience: &str, nonce: &str) -> Value {
-    let credentials: Vec<Value> = verified
-        .iter()
-        .map(|c| json!({ "query_id": c.query_id, "vct": c.vct, "iss": c.iss }))
-        .collect();
-    json!({
-        "action": "accept_presentation",
-        "verifier": audience,
-        "nonce": nonce,
-        "credentials": credentials,
-    })
+/// The AuthZEN trust request for one verified credential — the shape go-trust
+/// expects (the [`crate::trust::TrustQuery`]): `subject`/`resource` of
+/// `type: key` bound to the issuer's evidence (never the raw `iss`), and
+/// `action.name` = `role` with `action.parameters.credential_types` (go-trust
+/// #270/#309). The presentation's `sha256` and the holder `nonce` are added to
+/// `context`, so the sealed receipt the gate issues over this request binds the
+/// exact submitted bytes — not merely the issuer and type. Fail-closed: an
+/// issuer whose identity cannot be bound to its evidence is refused here,
+/// before go-trust is consulted.
+pub fn trust_request(
+    credential: &VerifiedCredential,
+    role: &str,
+    nonce: &str,
+) -> Result<Value, VerifyError> {
+    let query = crate::trust::TrustQuery::for_issuer(&credential.issuer_evidence, role, &credential.vct)
+        .map_err(|e| VerifyError::Crypto {
+            query_id: credential.query_id.clone(),
+            error: format!("the issuer is not bound to its evidence: {e}"),
+        })?;
+    let mut request = query.to_authzen();
+    let context = request
+        .as_object_mut()
+        .expect("to_authzen returns an object")
+        .entry("context")
+        .or_insert_with(|| json!({}));
+    context["presentation_sha256"] = json!(credential.presentation_sha256);
+    context["nonce"] = json!(nonce);
+    Ok(request)
 }
 
 // The crypto tests build real SD-JWT presentations with the `testutil`
@@ -331,18 +372,39 @@ mod tests {
     }
 
     #[test]
-    fn decision_request_names_the_action_verifier_nonce_and_credentials() {
-        let verified = vec![VerifiedCredential {
-            query_id: "ebwoid".to_owned(),
-            vct: "eu.ebw.oid.1".to_owned(),
-            iss: "https://issuer.example.test".to_owned(),
-            claims: Map::new(),
-        }];
-        let req = decision_request(&verified, VERIFIER, NONCE);
-        assert_eq!(req["action"], "accept_presentation");
-        assert_eq!(req["verifier"], VERIFIER);
-        assert_eq!(req["nonce"], NONCE);
-        assert_eq!(req["credentials"][0]["iss"], "https://issuer.example.test");
-        assert_eq!(req["credentials"][0]["vct"], "eu.ebw.oid.1");
+    fn an_empty_presentation_array_is_refused() {
+        let mut vp_token = Map::new();
+        vp_token.insert("ebwoid".to_owned(), Value::Array(vec![]));
+        let assertion = PushAssertion {
+            kind: PUSH_TYPE.to_owned(),
+            audience: VERIFIER.to_owned(),
+            nonce: NONCE.to_owned(),
+            dcql_query: None,
+            vp_token,
+        };
+        let err = verify_push(&assertion, VERIFIER, &StaticKey(ec_jwk("ES256", "k")), NOW, DEFAULT_MAX_AGE_SECS)
+            .unwrap_err();
+        assert!(matches!(err, VerifyError::Malformed(_)), "{err}");
+    }
+
+    #[test]
+    fn trust_request_is_the_authzen_shape_bound_to_evidence_and_bytes() {
+        // Use a real verified credential so the issuer evidence is genuine.
+        let (body, issuer_pub) = make_push(VERIFIER, NONCE, VERIFIER, NONCE, NOW);
+        let assertion = parse(&body).expect("parse");
+        let verified =
+            verify_push(&assertion, VERIFIER, &resolver(issuer_pub), NOW, DEFAULT_MAX_AGE_SECS)
+                .expect("verifies");
+        let req = trust_request(&verified[0], "sd-jwt-vc-issuer", NONCE).expect("trust request");
+        // AuthZEN shape (go-trust TrustQuery): subject/resource type=key, and
+        // action.name = role with credential_types in parameters.
+        assert_eq!(req["subject"]["type"], "key");
+        assert_eq!(req["action"]["name"], "sd-jwt-vc-issuer");
+        assert_eq!(req["action"]["parameters"]["credential_types"][0], "eu.ebw.oid.1");
+        // Bound to the exact bytes + nonce via context.
+        assert_eq!(req["context"]["presentation_sha256"], verified[0].presentation_sha256);
+        assert_eq!(req["context"]["nonce"], NONCE);
+        // The subject id is derived from evidence, not the raw iss string.
+        assert!(req["subject"]["id"].is_string());
     }
 }
