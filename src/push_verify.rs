@@ -110,14 +110,22 @@ pub enum VerifyError {
 impl std::fmt::Display for VerifyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            VerifyError::BadType(got) => write!(f, "unexpected push type {got:?} (want {PUSH_TYPE})"),
+            VerifyError::BadType(got) => {
+                write!(f, "unexpected push type {got:?} (want {PUSH_TYPE})")
+            }
             VerifyError::AudienceMismatch { expected, got } => {
-                write!(f, "the push audience {got:?} is not this verifier {expected:?}")
+                write!(
+                    f,
+                    "the push audience {got:?} is not this verifier {expected:?}"
+                )
             }
             VerifyError::EmptyVpToken => write!(f, "the push carried an empty vp_token"),
             VerifyError::Malformed(why) => write!(f, "the push is malformed: {why}"),
             VerifyError::Crypto { query_id, error } => {
-                write!(f, "the presentation for query {query_id:?} did not verify: {error}")
+                write!(
+                    f,
+                    "the presentation for query {query_id:?} did not verify: {error}"
+                )
             }
         }
     }
@@ -129,7 +137,8 @@ impl std::error::Error for VerifyError {}
 /// JSON (`json_strict`): a duplicate key is rejected rather than silently
 /// taking the last value, so a push cannot smuggle a second `audience`/`nonce`.
 pub fn parse(body: &[u8]) -> Result<PushAssertion, VerifyError> {
-    let value = crate::json_strict::from_slice(body).map_err(|e| VerifyError::Malformed(e.to_string()))?;
+    let value =
+        crate::json_strict::from_slice(body).map_err(|e| VerifyError::Malformed(e.to_string()))?;
     serde_json::from_value(value).map_err(|e| VerifyError::Malformed(e.to_string()))
 }
 
@@ -229,11 +238,12 @@ pub fn trust_request(
     role: &str,
     nonce: &str,
 ) -> Result<Value, VerifyError> {
-    let query = crate::trust::TrustQuery::for_issuer(&credential.issuer_evidence, role, &credential.vct)
-        .map_err(|e| VerifyError::Crypto {
-            query_id: credential.query_id.clone(),
-            error: format!("the issuer is not bound to its evidence: {e}"),
-        })?;
+    let query =
+        crate::trust::TrustQuery::for_issuer(&credential.issuer_evidence, role, &credential.vct)
+            .map_err(|e| VerifyError::Crypto {
+                query_id: credential.query_id.clone(),
+                error: format!("the issuer is not bound to its evidence: {e}"),
+            })?;
     let mut request = query.to_authzen();
     let context = request
         .as_object_mut()
@@ -260,7 +270,13 @@ mod tests {
 
     /// Build a pushed assertion carrying one EBWOID-like SD-JWT, key-bound to
     /// (aud, nonce). Returns (assertion_json_bytes, issuer_public_jwk).
-    fn make_push(aud: &str, nonce: &str, kb_aud: &str, kb_nonce: &str, iat: i64) -> (Vec<u8>, jose_rs::jwk::Jwk) {
+    fn make_push(
+        aud: &str,
+        nonce: &str,
+        kb_aud: &str,
+        kb_nonce: &str,
+        iat: i64,
+    ) -> (Vec<u8>, jose_rs::jwk::Jwk) {
         let issuer = ec_jwk("ES256", "issuer-1");
         let holder = ec_jwk("ES256", "holder-1");
         let mut spec = IssueSpec::new(json!({
@@ -273,7 +289,12 @@ mod tests {
         let presentation = present(
             &issued,
             &[],
-            Some(KbSpec { holder: &holder, aud: kb_aud, nonce: kb_nonce, iat }),
+            Some(KbSpec {
+                holder: &holder,
+                aud: kb_aud,
+                nonce: kb_nonce,
+                iat,
+            }),
             HashAlg::Sha256,
         )
         .expect("present");
@@ -295,9 +316,14 @@ mod tests {
     fn a_well_formed_push_verifies() {
         let (body, issuer_pub) = make_push(VERIFIER, NONCE, VERIFIER, NONCE, NOW);
         let assertion = parse(&body).expect("parse");
-        let verified =
-            verify_push(&assertion, VERIFIER, &resolver(issuer_pub), NOW, DEFAULT_MAX_AGE_SECS)
-                .expect("verifies");
+        let verified = verify_push(
+            &assertion,
+            VERIFIER,
+            &resolver(issuer_pub),
+            NOW,
+            DEFAULT_MAX_AGE_SECS,
+        )
+        .expect("verifies");
         assert_eq!(verified.len(), 1);
         assert_eq!(verified[0].query_id, "ebwoid");
         assert_eq!(verified[0].vct, "eu.ebw.oid.1");
@@ -326,9 +352,14 @@ mod tests {
         // different nonce — the crypto check must catch it.
         let (body, issuer_pub) = make_push(VERIFIER, NONCE, VERIFIER, "some-other-nonce", NOW);
         let assertion = parse(&body).expect("parse");
-        let err =
-            verify_push(&assertion, VERIFIER, &resolver(issuer_pub), NOW, DEFAULT_MAX_AGE_SECS)
-                .unwrap_err();
+        let err = verify_push(
+            &assertion,
+            VERIFIER,
+            &resolver(issuer_pub),
+            NOW,
+            DEFAULT_MAX_AGE_SECS,
+        )
+        .unwrap_err();
         assert!(matches!(err, VerifyError::Crypto { .. }), "{err}");
     }
 
@@ -337,9 +368,14 @@ mod tests {
         // iat far in the past, outside the freshness window.
         let (body, issuer_pub) = make_push(VERIFIER, NONCE, VERIFIER, NONCE, NOW - 10_000);
         let assertion = parse(&body).expect("parse");
-        let err =
-            verify_push(&assertion, VERIFIER, &resolver(issuer_pub), NOW, DEFAULT_MAX_AGE_SECS)
-                .unwrap_err();
+        let err = verify_push(
+            &assertion,
+            VERIFIER,
+            &resolver(issuer_pub),
+            NOW,
+            DEFAULT_MAX_AGE_SECS,
+        )
+        .unwrap_err();
         assert!(matches!(err, VerifyError::Crypto { .. }), "{err}");
     }
 
@@ -352,8 +388,14 @@ mod tests {
             dcql_query: None,
             vp_token: Map::new(),
         };
-        let err = verify_push(&assertion, VERIFIER, &StaticKey(ec_jwk("ES256", "k")), NOW, DEFAULT_MAX_AGE_SECS)
-            .unwrap_err();
+        let err = verify_push(
+            &assertion,
+            VERIFIER,
+            &StaticKey(ec_jwk("ES256", "k")),
+            NOW,
+            DEFAULT_MAX_AGE_SECS,
+        )
+        .unwrap_err();
         assert!(matches!(err, VerifyError::BadType(_)), "{err}");
     }
 
@@ -366,8 +408,14 @@ mod tests {
             dcql_query: None,
             vp_token: Map::new(),
         };
-        let err = verify_push(&assertion, VERIFIER, &StaticKey(ec_jwk("ES256", "k")), NOW, DEFAULT_MAX_AGE_SECS)
-            .unwrap_err();
+        let err = verify_push(
+            &assertion,
+            VERIFIER,
+            &StaticKey(ec_jwk("ES256", "k")),
+            NOW,
+            DEFAULT_MAX_AGE_SECS,
+        )
+        .unwrap_err();
         assert!(matches!(err, VerifyError::EmptyVpToken), "{err}");
     }
 
@@ -382,8 +430,14 @@ mod tests {
             dcql_query: None,
             vp_token,
         };
-        let err = verify_push(&assertion, VERIFIER, &StaticKey(ec_jwk("ES256", "k")), NOW, DEFAULT_MAX_AGE_SECS)
-            .unwrap_err();
+        let err = verify_push(
+            &assertion,
+            VERIFIER,
+            &StaticKey(ec_jwk("ES256", "k")),
+            NOW,
+            DEFAULT_MAX_AGE_SECS,
+        )
+        .unwrap_err();
         assert!(matches!(err, VerifyError::Malformed(_)), "{err}");
     }
 
@@ -392,17 +446,28 @@ mod tests {
         // Use a real verified credential so the issuer evidence is genuine.
         let (body, issuer_pub) = make_push(VERIFIER, NONCE, VERIFIER, NONCE, NOW);
         let assertion = parse(&body).expect("parse");
-        let verified =
-            verify_push(&assertion, VERIFIER, &resolver(issuer_pub), NOW, DEFAULT_MAX_AGE_SECS)
-                .expect("verifies");
+        let verified = verify_push(
+            &assertion,
+            VERIFIER,
+            &resolver(issuer_pub),
+            NOW,
+            DEFAULT_MAX_AGE_SECS,
+        )
+        .expect("verifies");
         let req = trust_request(&verified[0], "sd-jwt-vc-issuer", NONCE).expect("trust request");
         // AuthZEN shape (go-trust TrustQuery): subject/resource type=key, and
         // action.name = role with credential_types in parameters.
         assert_eq!(req["subject"]["type"], "key");
         assert_eq!(req["action"]["name"], "sd-jwt-vc-issuer");
-        assert_eq!(req["action"]["parameters"]["credential_types"][0], "eu.ebw.oid.1");
+        assert_eq!(
+            req["action"]["parameters"]["credential_types"][0],
+            "eu.ebw.oid.1"
+        );
         // Bound to the exact bytes + nonce via context.
-        assert_eq!(req["context"]["presentation_sha256"], verified[0].presentation_sha256);
+        assert_eq!(
+            req["context"]["presentation_sha256"],
+            verified[0].presentation_sha256
+        );
         assert_eq!(req["context"]["nonce"], NONCE);
         // The subject id is derived from evidence, not the raw iss string.
         assert!(req["subject"]["id"].is_string());

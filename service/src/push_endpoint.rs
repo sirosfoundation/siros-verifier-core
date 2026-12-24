@@ -86,7 +86,8 @@ static VERIFY_PERMITS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
 
 /// The bounded permit pool for CPU-bound verifications on the blocking pool.
 fn verify_permits() -> &'static Arc<tokio::sync::Semaphore> {
-    VERIFY_PERMITS.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_VERIFICATIONS)))
+    VERIFY_PERMITS
+        .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_VERIFICATIONS)))
 }
 
 fn now_unix() -> i64 {
@@ -230,7 +231,13 @@ pub async fn post_push(req: HttpRequest, body: web::Bytes) -> HttpResponse {
         .get(actix_web::http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    if !content_type.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case(PUSH_CONTENT_TYPE) {
+    if !content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .eq_ignore_ascii_case(PUSH_CONTENT_TYPE)
+    {
         return HttpResponse::UnsupportedMediaType()
             .json(json!({ "error": format!("expected content-type {PUSH_CONTENT_TYPE}") }));
     }
@@ -372,7 +379,7 @@ mod tests {
         assert!(rl.check("a", 1_000)); // 1st
         assert!(rl.check("a", 1_001)); // 2nd
         assert!(!rl.check("a", 1_002)); // over budget in the same window
-        // A different client has an independent budget.
+                                        // A different client has an independent budget.
         assert!(rl.check("b", 1_002));
         // Once the window fully rolls over, the client is allowed again.
         assert!(rl.check("a", 1_000 + 60));
