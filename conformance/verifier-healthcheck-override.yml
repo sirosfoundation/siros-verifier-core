@@ -1,0 +1,18 @@
+# The conformance harness's compose defines the verifier container's
+# healthcheck as an in-container `curl` (compose/siros-verifier-core.yml,
+# pinned in conformance/conformance-ref) — a probe this repo's scratch
+# image cannot run: scratch carries no shell and no curl (issue #133).
+# This override restores the probe the image CAN run: the service
+# binary's own `healthcheck` subcommand (a hand-rolled HTTP/1.0 GET on
+# /health, exit 0 on the 200).
+#
+# The -f order in .github/workflows/conformance.yml merges this file
+# AFTER the harness's compose files, so this healthcheck wins.
+services:
+  siros-verifier-core:
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/siros-verifier-service", "healthcheck"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
