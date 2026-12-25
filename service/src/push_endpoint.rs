@@ -11,13 +11,16 @@
 //! 1. parse the `oid4vp.push` assertion,
 //! 2. [`push_verify::verify_push`] — crypto-verify each SD-JWT presentation and
 //!    its KB binding to `(this verifier, holder nonce)` (fail-closed),
-//! 3. per credential, [`TrustGate::verify_status`] checks the Token Status List
-//!    reference (fetch, trust the signer, read the revocation bit) — a revoked
-//!    or unresolvable status fails the whole push,
-//! 4. [`push_verify::trust_request`] → [`TrustGate::issue_receipt`], per
-//!    credential — the PDP (go-trust/AuthZEN) decides issuer trust under the
-//!    evidence-bound `TrustQuery` and the gate seals the answer,
-//! 5. return `{ accepted, credentials: [{ query_id, vct, iss, accepted, receipt }] }`
+//! 3. per credential, issuer trust FIRST — [`TrustGate::permits`] decides the
+//!    evidence-bound `TrustQuery` (PDP, go-trust/AuthZEN) before any status
+//!    fetch, so a credential a denied issuer chose can't drive an outbound
+//!    status-URL fetch,
+//! 4. for a trusted issuer, [`TrustGate::verify_status`] checks the Token Status
+//!    List (fetch, trust the signer, read the revocation bit) — revoked or
+//!    unresolvable fails the whole push,
+//! 5. [`TrustGate::issue_receipt`] seals the decision LAST, only after trust and
+//!    revocation pass — no accepting receipt is sealed before revocation,
+//! 6. return `{ accepted, credentials: [{ query_id, vct, iss, accepted, receipt }] }`
 //!    — each `receipt` is the sealed JWS the holder keeps for non-repudiation,
 //!    and `accepted` is true only when every credential was accepted.
 //!
@@ -366,50 +369,65 @@ pub async fn post_push(req: HttpRequest, body: web::Bytes) -> HttpResponse {
         }
     };
 
-    // 4. Trust + sealed receipt per credential. Each issuer is judged by
-    // go-trust under its evidence-bound TrustQuery (not a bare `iss`), and a
-    // receipt is sealed over that query — binding the presentation bytes via
-    // context. ALL credentials must be accepted for the push to be accepted;
-    // every sealed receipt is returned.
+    // 4. Per credential: issuer trust FIRST, then revocation, then the sealed
+    // receipt — in that order. Each issuer is judged by go-trust under its
+    // evidence-bound TrustQuery (not a bare `iss`). ALL credentials must be
+    // accepted for the push to be accepted; every sealed receipt is returned.
     let mut all_accepted = true;
     let mut credentials = Vec::with_capacity(verified.len());
     for c in &verified {
-        // Revocation precedes acceptance: resolve and check the credential's
-        // Token Status List reference (fetch the list, trust its signer, read
-        // the bit). A revoked, unverifiable, or unresolvable status fails the
-        // WHOLE push, fail-closed — never sealing an accepting receipt first.
-        if let Err(code) = state.trust_gate.verify_status(c.status.as_ref(), now).await {
-            let http = match code.as_str() {
-                "credential_revoked" | "status_list_signer_not_trusted" => 403,
-                "invalid_status_list" => 400,
-                _ => 503, // status_list_unavailable, trust_unavailable
-            };
-            return HttpResponse::build(
-                actix_web::http::StatusCode::from_u16(http)
-                    .unwrap_or(actix_web::http::StatusCode::SERVICE_UNAVAILABLE),
-            )
-            .json(json!({ "accepted": false, "query_id": c.query_id, "error": code }));
-        }
         let request = match push_verify::trust_request(c, &state.role, &assertion.nonce) {
             Ok(r) => r,
             Err(e) => return HttpResponse::BadRequest().json(json!({ "error": e.to_string() })),
         };
-        match state.trust_gate.issue_receipt(&request, now).await {
-            Ok((accepted, receipt)) => {
-                all_accepted &= accepted;
-                credentials.push(json!({
-                    "query_id": c.query_id,
-                    "vct": c.vct,
-                    "iss": c.iss,
-                    "accepted": accepted,
-                    "receipt": receipt,
-                }));
-            }
+        // 4a. Evidence-bound issuer trust BEFORE any status fetch
+        // (docs/CONFIGURATION.md: "the credential issuer must be permitted
+        // before any status-list fetch occurs"). A self-issued credential
+        // go-trust would deny thus never triggers an outbound fetch of its
+        // attacker-chosen status URL, nor a signer evaluation.
+        let trusted = match state.trust_gate.permits(&request, now).await {
+            Ok(t) => t,
             Err(e) => {
                 return HttpResponse::InternalServerError()
                     .json(json!({ "error": format!("the trust decision failed: {e}") }))
             }
+        };
+        // 4b. Revocation, only for a trusted issuer: resolve and check the
+        // Token Status List reference (fetch, trust its signer, read the bit).
+        // A revoked, unverifiable, or unresolvable status fails the WHOLE push,
+        // fail-closed.
+        if trusted {
+            if let Err(code) = state.trust_gate.verify_status(c.status.as_ref(), now).await {
+                let http = match code.as_str() {
+                    "credential_revoked" | "status_list_signer_not_trusted" => 403,
+                    "invalid_status_list" => 400,
+                    _ => 503, // status_list_unavailable, trust_unavailable
+                };
+                return HttpResponse::build(
+                    actix_web::http::StatusCode::from_u16(http)
+                        .unwrap_or(actix_web::http::StatusCode::SERVICE_UNAVAILABLE),
+                )
+                .json(json!({ "accepted": false, "query_id": c.query_id, "error": code }));
+            }
         }
+        // 4c. Seal the receipt only now — after trust and (for a trusted
+        // issuer) revocation have passed: no accepting receipt is sealed before
+        // revocation succeeds. An untrusted issuer gets a sealed DENY receipt.
+        let (accepted, receipt) = match state.trust_gate.issue_receipt(&request, now).await {
+            Ok(r) => r,
+            Err(e) => {
+                return HttpResponse::InternalServerError()
+                    .json(json!({ "error": format!("the trust decision failed: {e}") }))
+            }
+        };
+        all_accepted &= accepted;
+        credentials.push(json!({
+            "query_id": c.query_id,
+            "vct": c.vct,
+            "iss": c.iss,
+            "accepted": accepted,
+            "receipt": receipt,
+        }));
     }
 
     // Keep the nonce marker only on overall acceptance; otherwise the guard
