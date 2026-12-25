@@ -113,38 +113,72 @@ fn replay() -> &'static ReplayCache {
     REPLAY.get_or_init(ReplayCache::default)
 }
 
+/// The result of an atomic [`ReplayCache::claim`].
+enum Claim {
+    /// The nonce was free; a processing marker is now held (release or commit).
+    Fresh,
+    /// The nonce is already claimed or accepted within its window — a replay.
+    Replay,
+    /// Every slot holds a live marker; refuse rather than evict one.
+    Full,
+}
+
 impl ReplayCache {
-    /// Has this nonce been accepted within its still-valid window?
-    fn is_seen(&self, nonce: &str, now: i64) -> bool {
+    /// Atomically claim a nonce before any verification, under a single lock,
+    /// so two concurrent submissions of the same nonce cannot both pass the
+    /// check and both be accepted (the check and the insert are one critical
+    /// section). On [`Claim::Fresh`] a marker is inserted that must be either
+    /// committed (on acceptance) or released (on any non-acceptance). The cache
+    /// fails closed on [`Claim::Full`] — a live marker is replay-protection
+    /// state and is never evicted.
+    fn claim(&self, nonce: &str, now: i64, lease: i64) -> Claim {
         let mut seen = self.seen.lock().expect("replay cache");
         seen.retain(|_, &mut expiry| expiry > now);
-        seen.contains_key(nonce)
-    }
-
-    /// Is the cache full of still-live markers? Each live entry is protecting a
-    /// valid presentation within its freshness window, so when every slot is
-    /// taken the push is refused (fail closed) rather than evicting a marker —
-    /// a dropped marker would make that already-accepted push replayable. Used
-    /// to reserve capacity *before* accepting.
-    fn is_full(&self, now: i64) -> bool {
-        let mut seen = self.seen.lock().expect("replay cache");
-        seen.retain(|_, &mut expiry| expiry > now);
-        seen.len() >= MAX_REPLAY_ENTRIES
-    }
-
-    /// Record an accepted nonce until `now + ttl`. Returns `false` — fail
-    /// closed — when no slot is free without evicting a live marker; the caller
-    /// MUST NOT accept the push in that case. A live replay marker is security
-    /// state, never an expendable cache artifact: it is never evicted.
-    #[must_use]
-    fn try_record(&self, nonce: &str, now: i64, ttl: i64) -> bool {
-        let mut seen = self.seen.lock().expect("replay cache");
-        seen.retain(|_, &mut expiry| expiry > now);
-        if seen.len() >= MAX_REPLAY_ENTRIES && !seen.contains_key(nonce) {
-            return false;
+        if seen.contains_key(nonce) {
+            return Claim::Replay;
         }
-        seen.insert(nonce.to_owned(), now + ttl);
-        true
+        if seen.len() >= MAX_REPLAY_ENTRIES {
+            return Claim::Full;
+        }
+        seen.insert(nonce.to_owned(), now + lease);
+        Claim::Fresh
+    }
+
+    /// Drop a claimed-but-not-accepted nonce so a failed submission does not
+    /// strand it (or hold a slot) for the rest of the window.
+    fn release(&self, nonce: &str) {
+        self.seen.lock().expect("replay cache").remove(nonce);
+    }
+}
+
+/// An RAII claim on a nonce: releases it on drop unless committed, so every
+/// early-return path in the handler (a verify error, a refusal, `accepted:false`)
+/// frees the nonce, while an accepted push keeps the marker for replay defense.
+struct ReplayClaim {
+    nonce: String,
+    committed: bool,
+}
+
+impl ReplayClaim {
+    fn new(nonce: String) -> Self {
+        Self {
+            nonce,
+            committed: false,
+        }
+    }
+
+    /// Keep the marker: the push was accepted, so the nonce stays recorded for
+    /// the rest of its freshness window.
+    fn commit(mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for ReplayClaim {
+    fn drop(&mut self) {
+        if !self.committed {
+            replay().release(&self.nonce);
+        }
     }
 }
 
@@ -262,21 +296,25 @@ pub async fn post_push(req: HttpRequest, body: web::Bytes) -> HttpResponse {
 
     // Replay guard: a nonce accepted within its still-valid window cannot be
     // resubmitted (it would otherwise mint a fresh receipt for captured bytes).
-    if replay().is_seen(&assertion.nonce, now) {
-        return HttpResponse::Conflict()
-            .json(json!({ "error": "this nonce was already accepted (replay)" }));
-    }
-
-    // Reserve replay capacity before doing any work: if every slot is holding a
-    // live marker, refuse rather than evict one (evicting would reopen an
-    // already-accepted push to replay inside its freshness window).
-    if replay().is_full(now) {
-        return HttpResponse::ServiceUnavailable()
-            .insert_header(("Retry-After", state.max_age_secs.max(1).to_string()))
-            .json(json!({
-                "error": "replay-protection capacity exhausted; retry after the freshness window"
-            }));
-    }
+    // Atomically claim the nonce BEFORE any verification: the check and the
+    // marker insert are one critical section, so two concurrent submissions of
+    // the same nonce cannot both pass and both be accepted. The claim is held
+    // as an RAII guard — released on every non-acceptance path, committed only
+    // on an accepting receipt.
+    let claim = match replay().claim(&assertion.nonce, now, state.max_age_secs.max(1)) {
+        Claim::Fresh => ReplayClaim::new(assertion.nonce.clone()),
+        Claim::Replay => {
+            return HttpResponse::Conflict()
+                .json(json!({ "error": "this nonce was already accepted (replay)" }));
+        }
+        Claim::Full => {
+            return HttpResponse::ServiceUnavailable()
+                .insert_header(("Retry-After", state.max_age_secs.max(1).to_string()))
+                .json(json!({
+                    "error": "replay-protection capacity exhausted; retry after the freshness window"
+                }));
+        }
+    };
 
     // 2. Resolve the issuer keys: discover each presentation's issuer
     // (/.well-known/jwt-vc-issuer) and fetch its JWKS — the same resolver the
@@ -374,16 +412,12 @@ pub async fn post_push(req: HttpRequest, body: web::Bytes) -> HttpResponse {
         }
     }
 
-    // Record the nonce only on overall acceptance (a replay is refused above).
-    // If the slot can no longer be reserved without evicting a live marker
-    // (the cache filled since the up-front check), fail closed: do not return
-    // an acceptance we cannot protect against replay.
-    if all_accepted && !replay().try_record(&assertion.nonce, now, state.max_age_secs.max(1)) {
-        return HttpResponse::ServiceUnavailable()
-            .insert_header(("Retry-After", state.max_age_secs.max(1).to_string()))
-            .json(json!({
-                "error": "replay-protection capacity exhausted; retry after the freshness window"
-            }));
+    // Keep the nonce marker only on overall acceptance; otherwise the guard
+    // drops here and releases it (the push wasn't accepted, so the nonce is not
+    // spent). The marker was reserved atomically before verification, so the
+    // accepted push is replay-protected without a second check-then-write race.
+    if all_accepted {
+        claim.commit();
     }
     HttpResponse::Ok().json(json!({
         "accepted": all_accepted,
@@ -404,21 +438,57 @@ mod tests {
     }
 
     #[test]
-    fn replay_cache_fails_closed_when_full_of_live_markers() {
+    fn replay_claim_is_atomic_releasable_and_fails_closed() {
         let cache = ReplayCache::default();
-        let (now, ttl) = (1_000_i64, 300_i64);
-        // Fill to capacity with live markers.
+        let (now, lease) = (1_000_i64, 300_i64);
+        // A fresh claim takes the slot; a second claim of the same nonce is a
+        // replay (the check and insert are one critical section).
+        assert!(matches!(cache.claim("n1", now, lease), Claim::Fresh));
+        assert!(matches!(cache.claim("n1", now, lease), Claim::Replay));
+        // Releasing a non-accepted claim frees the nonce.
+        cache.release("n1");
+        assert!(matches!(cache.claim("n1", now, lease), Claim::Fresh));
+        cache.release("n1");
+        // Full of live markers -> refuse (fail closed), never evicting one.
         for i in 0..MAX_REPLAY_ENTRIES {
-            assert!(cache.try_record(&format!("n{i}"), now, ttl));
+            assert!(matches!(
+                cache.claim(&format!("f{i}"), now, lease),
+                Claim::Fresh
+            ));
         }
-        assert!(cache.is_full(now));
-        // A NEW nonce is refused — a live marker is never evicted to admit it.
-        assert!(!cache.try_record("new", now, ttl));
-        // An already-held nonce still refreshes (no eviction needed).
-        assert!(cache.try_record("n0", now, ttl));
-        // Once the freshness window passes, expired slots free up and admit.
-        assert!(!cache.is_full(now + ttl + 1));
-        assert!(cache.try_record("new", now + ttl + 1, ttl));
+        assert!(matches!(cache.claim("new", now, lease), Claim::Full));
+        // Once the window passes, expired slots free up and claims admit again.
+        assert!(matches!(
+            cache.claim("new", now + lease + 1, lease),
+            Claim::Fresh
+        ));
+    }
+
+    #[test]
+    fn replay_claim_guard_releases_on_drop_and_keeps_on_commit() {
+        let (now, lease) = (5_000_i64, 300_i64);
+        // An uncommitted guard releases the nonce when it drops.
+        assert!(matches!(
+            replay().claim("guard-drop", now, lease),
+            Claim::Fresh
+        ));
+        drop(ReplayClaim::new("guard-drop".to_owned()));
+        assert!(matches!(
+            replay().claim("guard-drop", now, lease),
+            Claim::Fresh
+        ));
+        replay().release("guard-drop");
+        // A committed guard keeps the marker (the accepted push stays protected).
+        assert!(matches!(
+            replay().claim("guard-keep", now, lease),
+            Claim::Fresh
+        ));
+        ReplayClaim::new("guard-keep".to_owned()).commit();
+        assert!(matches!(
+            replay().claim("guard-keep", now, lease),
+            Claim::Replay
+        ));
+        replay().release("guard-keep");
     }
 
     #[test]
