@@ -304,7 +304,13 @@ pub async fn post_push(req: HttpRequest, body: web::Bytes) -> HttpResponse {
     // the same nonce cannot both pass and both be accepted. The claim is held
     // as an RAII guard — released on every non-acceptance path, committed only
     // on an accepting receipt.
-    let claim = match replay().claim(&assertion.nonce, now, state.max_age_secs.max(1)) {
+    // Retain the marker through the KB-JWT's full acceptance window — not just
+    // `max_age_secs`. A KB accepted now can carry an `iat` up to the freshness
+    // leeway in the future and still verifies until `iat + max_age + leeway`,
+    // so the marker must outlive `max_age + 2*leeway` (+1 for the inclusive
+    // boundary); otherwise the identical push could obtain a second receipt.
+    let retention = siros_verifier_core::sdjwt::replay_retention_secs(state.max_age_secs.max(1));
+    let claim = match replay().claim(&assertion.nonce, now, retention) {
         Claim::Fresh => ReplayClaim::new(assertion.nonce.clone()),
         Claim::Replay => {
             return HttpResponse::Conflict()
