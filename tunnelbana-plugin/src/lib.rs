@@ -719,7 +719,7 @@ impl PdpClient for HttpPdp {
 /// the preload only ever grows from successes, and a token whose key never
 /// arrived fails closed at resolution with the missing-key error.
 #[cfg(feature = "http")]
-async fn fetch_issuer_jwks(
+pub async fn fetch_issuer_jwks(
     hints: HashSet<(String, String, String)>,
 ) -> siros_verifier_core::sdjwt::IssuerJwksPreloaded {
     use siros_verifier_core::sdjwt::IssuerJwksPreloaded;
@@ -1027,6 +1027,13 @@ pub struct TrustGate {
     max_ttl: i64,
     no_freshness_ttl: i64,
     cache: Mutex<Cache>,
+    /// Optional Token Status List resolver. When set, [`TrustGate::verify_status`]
+    /// fetches and checks a credential's revocation reference; when unset, a
+    /// credential that carries a status reference is refused fail-closed.
+    status_list_client: Option<Arc<dyn StatusListClient>>,
+    /// Which key carrier the status-list token's signer is resolved by — the
+    /// same policy the request-initiated flow applies.
+    status_list_key_source: StatusListKeySource,
 }
 
 impl TrustGate {
@@ -1060,7 +1067,74 @@ impl TrustGate {
             max_ttl,
             no_freshness_ttl: 300,
             cache: Mutex::new(Cache::new(60)),
+            status_list_client: None,
+            status_list_key_source: StatusListKeySource::default(),
         }
+    }
+
+    /// Give the gate a status-list resolver so [`TrustGate::verify_status`] can
+    /// check revocation. `key_source` SHOULD match the request-initiated flow's
+    /// so both halves resolve a status-list signer's key the same way.
+    pub fn with_status_list(
+        mut self,
+        client: Arc<dyn StatusListClient>,
+        key_source: StatusListKeySource,
+    ) -> Self {
+        self.status_list_client = Some(client);
+        self.status_list_key_source = key_source;
+        self
+    }
+
+    /// Resolve and check a credential's Token Status List reference. `Ok(())`
+    /// means not revoked — either the credential carries no reference, or the
+    /// list was fetched, its signer trusted, and the bit read as valid. `Err`
+    /// is a stable refusal reason (`status_list_unavailable`,
+    /// `invalid_status_list`, `status_list_signer_not_trusted`,
+    /// `trust_unavailable`, `credential_revoked`). Fail-closed: a reference
+    /// with no configured resolver is refused, never ignored.
+    pub async fn verify_status(
+        &self,
+        reference: Option<&siros_verifier_core::sdjwt::StatusRef>,
+        now: i64,
+    ) -> std::result::Result<(), String> {
+        let Some(reference) = reference else {
+            return Ok(());
+        };
+        let Some(client) = &self.status_list_client else {
+            return Err("status_list_unavailable".into());
+        };
+        let token = client.fetch(&reference.uri).await.map_err(|e| {
+            // The URI may carry a per-credential identifier — operator log only.
+            tracing::warn!(error = %e, uri = %reference.uri, "push status list fetch failed");
+            "status_list_unavailable".to_string()
+        })?;
+        let resolver = StatusListKeyResolver {
+            source: self.status_list_key_source,
+        };
+        let token =
+            siros_verifier_core::status_list::verify_token(&token, &reference.uri, &resolver, now)
+                .map_err(|e| {
+                    tracing::warn!(error = %e, "push status list token rejected");
+                    "invalid_status_list".to_string()
+                })?;
+        let status =
+            siros_verifier_core::status_list::status_at(&token, reference).map_err(|e| {
+                tracing::warn!(error = %e, "push status list lookup failed");
+                "invalid_status_list".to_string()
+            })?;
+        // The status-list signer is judged like any other issuer (go-trust #270
+        // / #81): the token's `iss` names the list, and the signer's own
+        // certificate policy is the role policy.
+        let query = TrustQuery::for_status_list_signer(&token.issuer);
+        match self.permits(&query.to_authzen(), now).await {
+            Ok(true) => {}
+            Ok(false) => return Err("status_list_signer_not_trusted".into()),
+            Err(_) => return Err("trust_unavailable".into()),
+        }
+        if status != 0 {
+            return Err("credential_revoked".into());
+        }
+        Ok(())
     }
 
     pub fn with_no_freshness_ttl(mut self, secs: i64) -> Self {
@@ -1125,6 +1199,50 @@ impl TrustGate {
             .put(request, jws)
             .map_err(|e| e.to_string())?;
         Ok(r.decision)
+    }
+
+    /// Evaluate `request` and return the sealed decision receipt as a JWS,
+    /// together with the decision — for a caller that must hand the receipt
+    /// back (e.g. the synchronous push-presentation endpoint, where the sealed
+    /// receipt is the response to the submission). Like [`Self::refresh`] it
+    /// evaluates the PDP, issues the receipt over the exact request, and
+    /// self-verifies it before returning; it also caches it so a following
+    /// [`Self::permits`] on the same request is a fresh hit. Fail-closed: a PDP
+    /// error propagates (no stale fallback — the receipt must reflect THIS
+    /// evaluation).
+    pub async fn issue_receipt(
+        &self,
+        request: &Value,
+        now: i64,
+    ) -> std::result::Result<(bool, String), String> {
+        let raw = self.pdp.evaluate(request).await?;
+        let answer = parse_authzen_response(&raw)?;
+        let pol = IssuePolicy {
+            iss: &self.iss,
+            aud: &self.aud,
+            kid: &self.kid,
+            pdp: &self.pdp_id,
+            max_ttl: if answer.trust_data.is_empty() {
+                self.max_ttl.min(self.no_freshness_ttl)
+            } else {
+                self.max_ttl
+            },
+            deny_ttl: 300,
+            refresh_num: 1,
+            refresh_den: 2,
+        };
+        let jws = receipt::issue(self.key.as_ref(), &pol, request, &answer, now)
+            .map_err(|e| e.to_string())?;
+        let r = self
+            .verifier
+            .verify(&jws, request, now)
+            .map_err(|e| e.to_string())?;
+        self.cache
+            .lock()
+            .expect("cache")
+            .put(request, jws.clone())
+            .map_err(|e| e.to_string())?;
+        Ok((r.decision, jws))
     }
 }
 

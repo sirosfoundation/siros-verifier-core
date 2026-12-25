@@ -10,6 +10,7 @@ use anyhow::{anyhow, bail, Context as _};
 use grindvakt::provider::TokenUseStore;
 use siros_verifier_core::oid4vp;
 use siros_verifier_core::session_seal::SessionSealer;
+use siros_verifier_core::status_list::StatusListKeySource;
 use siros_verifier_core_tunnelbana::{
     system_clock, ui::UiFrontend, FlowStore, HttpPdp, MemoryFlowStore, PdpClient,
     ReqwestStatusListClient, TrustGate, VpBackend,
@@ -209,6 +210,14 @@ async fn run_service() -> std::io::Result<()> {
                     "/wmp/messages",
                     web::post().to(siros_verifier_service::wmp_channel::post_message),
                 );
+        }
+        // The synchronous push-presentation endpoint — served only when the
+        // deployment published its state (see build_openid4vp_backend).
+        if siros_verifier_service::push_endpoint::push_state().is_some() {
+            app = app.route(
+                "/verification/push",
+                web::post().to(siros_verifier_service::push_endpoint::post_push),
+            );
         }
         app.default_service(web::to(http::handle))
     })
@@ -707,8 +716,8 @@ async fn build_openid4vp_backend(
         )
     };
     let gate = TrustGate::new(
-        pdp,
-        receipt_signer,
+        pdp.clone(),
+        receipt_signer.clone(),
         receipt_verifying_key,
         deployment.receipt_key_id(),
         deployment.receipt_issuer(),
@@ -717,6 +726,91 @@ async fn build_openid4vp_backend(
         deployment.max_receipt_ttl_secs(),
     )
     .with_no_freshness_ttl(deployment.max_receipt_ttl_secs());
+
+    // The push-presentation endpoint (NO BU3 2b, Annex 3). Opt-in and
+    // fail-closed: served only when SIROS_VERIFIER_PUSH_ENABLED is set AND an
+    // explicit audience is given (SIROS_VERIFIER_PUSH_AUDIENCE — the exact
+    // `x509_san_dns:...` identifier the holder binds the presentation to), never
+    // derived from base_url. It shares the PDP, receipt signer, and policy with
+    // the request flow through its own TrustGate (own cache). Absent the flag
+    // the state is never published, so the route is not served.
+    let push_enabled = std::env::var("SIROS_VERIFIER_PUSH_ENABLED")
+        .map(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false);
+    if push_enabled {
+        match std::env::var("SIROS_VERIFIER_PUSH_AUDIENCE") {
+            Ok(verifier_id) if !verifier_id.trim().is_empty() => {
+                // Revocation resolver for the push gate — its own HTTPS client,
+                // honoring the same test-cert escape hatch as the request flow.
+                let push_status_client = if deployment.allow_invalid_status_list_certificates {
+                    ReqwestStatusListClient::new_allow_invalid_certificates_for_testing(
+                        std::time::Duration::from_secs(5),
+                    )
+                } else {
+                    ReqwestStatusListClient::new(std::time::Duration::from_secs(5))
+                }
+                .map_err(|e| anyhow!(e))?;
+                // How the status-list token's signer key is resolved. Defaults
+                // to the request flow's default (x5c); override to align with a
+                // jwks-profile revocation service.
+                let push_status_key_source =
+                    match std::env::var("SIROS_VERIFIER_PUSH_STATUS_KEY_SOURCE")
+                        .ok()
+                        .as_deref()
+                        .map(str::trim)
+                    {
+                        Some("jwk") => StatusListKeySource::Jwk,
+                        Some("x5c-or-jwk") => StatusListKeySource::X5cOrJwk,
+                        Some("x5c") | Some("") | None => StatusListKeySource::X5c,
+                        Some(other) => {
+                            tracing::warn!(value = %other, "unknown SIROS_VERIFIER_PUSH_STATUS_KEY_SOURCE; using x5c");
+                            StatusListKeySource::X5c
+                        }
+                    };
+                let push_gate = TrustGate::new(
+                    pdp,
+                    receipt_signer,
+                    siros_verifier_core::receipt::ReceiptKey::from_jwk(&serde_json::to_value(
+                        &receipt_public,
+                    )?)?,
+                    deployment.receipt_key_id(),
+                    deployment.receipt_issuer(),
+                    deployment.receipt_audience(),
+                    deployment.pdp_id(),
+                    deployment.max_receipt_ttl_secs(),
+                )
+                .with_no_freshness_ttl(deployment.max_receipt_ttl_secs())
+                .with_status_list(
+                    std::sync::Arc::new(push_status_client),
+                    push_status_key_source,
+                );
+                let max_age_secs = std::env::var("SIROS_VERIFIER_PUSH_MAX_AGE_SECS")
+                    .ok()
+                    .and_then(|v| v.trim().parse::<i64>().ok())
+                    .filter(|&v| v > 0)
+                    .unwrap_or(300);
+                // The issuer role the trust query asks go-trust about; must
+                // match the role the go-trust policy keys on for these issuers.
+                let role = std::env::var("SIROS_VERIFIER_PUSH_ROLE")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+                    .map(|v| v.trim().to_owned())
+                    .unwrap_or_else(|| "sd-jwt-vc-issuer".to_owned());
+                siros_verifier_service::push_endpoint::set_push_state(std::sync::Arc::new(
+                    siros_verifier_service::push_endpoint::PushState {
+                        trust_gate: std::sync::Arc::new(push_gate),
+                        verifier_id: verifier_id.trim().to_owned(),
+                        max_age_secs,
+                        role,
+                    },
+                ));
+                tracing::info!(verifier_id = %verifier_id.trim(), "push-presentation endpoint enabled");
+            }
+            _ => tracing::warn!(
+                "SIROS_VERIFIER_PUSH_ENABLED is set but SIROS_VERIFIER_PUSH_AUDIENCE is missing/empty; the push endpoint is NOT served"
+            ),
+        }
+    }
     let previous_masters: Vec<&[u8]> = cfg
         .previous_state_encryption_keys
         .iter()

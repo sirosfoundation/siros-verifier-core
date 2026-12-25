@@ -6,7 +6,7 @@ being removed. Usage: scripts/mutate.py  (run from the crate root)
 """
 import subprocess, sys, pathlib
 
-F = {"sd": "src/sdjwt.rs", "vp": "src/oid4vp.rs", "md": "src/mdoc.rs", "mr": "src/mdoc_request.rs", "ms": "src/mdoc_session.rs", "rc": "src/receipt.rs", "tb": "tunnelbana-plugin/src/lib.rs", "tf": "tunnelbana-plugin/src/flow.rs", "js": "src/json_strict.rs", "ss": "src/session_seal.rs", "fi": "ffi/src/lib.rs", "sl": "src/status_list.rs"}
+F = {"sd": "src/sdjwt.rs", "vp": "src/oid4vp.rs", "md": "src/mdoc.rs", "mr": "src/mdoc_request.rs", "ms": "src/mdoc_session.rs", "rc": "src/receipt.rs", "tb": "tunnelbana-plugin/src/lib.rs", "tf": "tunnelbana-plugin/src/flow.rs", "js": "src/json_strict.rs", "ss": "src/session_seal.rs", "fi": "ffi/src/lib.rs", "sl": "src/status_list.rs", "pv": "src/push_verify.rs"}
 M = [
  ("sd", 'if kbc.get("sd_hash").and_then(Value::as_str) != Some(expected.as_str()) {', 'if false {', "KB sd_hash"),
  ("sd", 'if w.used.len() != count {', 'if false {', "unreferenced disclosure"),
@@ -145,7 +145,7 @@ M = [
  ("sl", 'if token.claims["sub"] != Value::String(reference.uri.clone()) {', 'if false {', "status lookup binds reference uri"),
  ("sl", '.ok_or_else(|| malformed("status_list_missing_iat"))?;', '.unwrap_or(0);', "status iat required"),
  ("sl", 'if iat > now + 60 {', 'if false {', "status iat future"),
- ("tb", 'if status != 0 {', 'if false {', "status revoked enforcement"),
+ ("tb", 'if status != 0 {', 'if false {', "status revoked enforcement", "all"),
  ("tb", 'if status_ref.is_some() {', 'if false {', "status issuer ordering"),
  ("tb", 'if !matches!(ctx.request.method.as_str(), "GET" | "POST") {', 'if false {', "request method allowed"),
  ("tb", 'if pair_count != 1 || nonce.is_none() {', 'if false {', "request wallet nonce validation"),
@@ -200,6 +200,10 @@ M = [
  ("ss", 'getrandom::fill(&mut nonce).expect("OS randomness");', 'nonce.fill(0);', "session fresh nonce"),
  ("ss", 'if token.len() > MAX_SEALED {', 'if false {', "sealed session size limit"),
  ("ss", '.strip_prefix(VERSION)', '.strip_prefix("v2")', "sealed session version"),
+ ("pv", 'if assertion.kind != PUSH_TYPE {', 'if false {', "push type check"),
+ ("pv", 'if assertion.audience != expected_audience {', 'if false {', "push audience check"),
+ ("pv", 'if assertion.vp_token.is_empty() {', 'if false {', "push empty vp_token"),
+ ("pv", 'if presentations.is_empty() {', 'if false {', "push empty presentation array"),
 ]
 
 ONLY = set(sys.argv[1:])

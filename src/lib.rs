@@ -20,6 +20,7 @@ pub mod mdoc;
 pub mod mdoc_request;
 pub mod mdoc_session;
 pub mod oid4vp;
+pub mod push_verify;
 pub mod receipt;
 pub mod sdjwt;
 pub mod session_seal;

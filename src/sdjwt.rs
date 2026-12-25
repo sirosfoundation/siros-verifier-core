@@ -361,11 +361,27 @@ pub struct VerifyParams<'a> {
     pub holder_binding: HolderBinding<'a>,
 }
 
+/// The clock-skew leeway (seconds) applied to freshness checks by
+/// [`VerifyParams::new`] — both the permitted future `iat` and the far edge of
+/// the KB-JWT freshness window.
+pub const DEFAULT_FRESHNESS_LEEWAY_SECS: i64 = 60;
+
+/// How long a replay marker for an accepted KB-JWT must be retained, given the
+/// binding's `max_age_secs`, so the marker never expires while the identical
+/// push could still verify. A KB accepted now may carry an `iat` up to
+/// `leeway` in the future, and the freshness check (`sdjwt::verify`) accepts it
+/// while `iat >= now - max_age - leeway`; the last instant it verifies is thus
+/// `iat + max_age + leeway = now + max_age + 2*leeway`. The `+1` clears the
+/// inclusive boundary. Retaining less than this reopens the push to replay.
+pub fn replay_retention_secs(max_age_secs: i64) -> i64 {
+    max_age_secs + 2 * DEFAULT_FRESHNESS_LEEWAY_SECS + 1
+}
+
 impl<'a> VerifyParams<'a> {
     pub fn new(now: i64, holder_binding: HolderBinding<'a>) -> Self {
         Self {
             now,
-            leeway_secs: 60,
+            leeway_secs: DEFAULT_FRESHNESS_LEEWAY_SECS,
             allowed_algs: &["ES256", "ES384"],
             allow_legacy_typ: false,
             holder_binding,

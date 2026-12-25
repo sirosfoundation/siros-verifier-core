@@ -26,6 +26,53 @@ over AuthZEN.**
 BBS and predicate-only ZK requests are not part of the supported profile and
 fail closed.
 
+### Push presentation (wallet-initiated, no request object)
+
+For the NO BU3 scenario 2b M2M flow (Annex 3's assertion model), the
+`push_verify` module verifies a presentation the holder **pushes** without a
+verifier request object: the holder self-generates the nonce and key-binds its
+credentials to `(verifier audience, nonce)`, and the verifier accepts it under
+the `caller_nonce` / CS-15 §5.6 assertion model. `push_verify::verify_push`
+parses the `oid4vp.push` assertion, checks it is addressed to this verifier,
+and cryptographically verifies each SD-JWT presentation (issuer signature,
+disclosures, and the KB-JWT bound to audience/nonce with a freshness window),
+fail-closed. Issuer **trust** (go-trust over AuthZEN) and the **sealed
+decision receipt** (`receipt::issue`, over `push_verify::decision_request`)
+are the service layer's to apply; the core pins no trust of its own.
+
+The deployed gateway serves this as **`POST /verification/push`** (TLS, JSON):
+the holder submits the `oid4vp.push` assertion and receives
+`{ accepted, credentials: [{ query_id, vct, iss, accepted, receipt }] }`
+**synchronously** — each `receipt` is a sealed decision receipt
+(`authzen-decision+jwt`), returned as the response to the submission exactly as
+Annex 3 describes. The endpoint verifies with `verify_push`, resolves each issuer
+key by `/.well-known/jwt-vc-issuer` JWKS discovery (with an `x5c` fallback — the
+same `fetch_issuer_jwks` the request-initiated flow uses), and judges each issuer
+through go-trust under its evidence-bound `TrustQuery` (not a bare `iss`;
+`action.name` = the issuer role, `action.parameters.credential_types`). Each
+sealed receipt binds the presentation's `sha256` (via the query `context`), so it
+proves the exact submitted bytes. Before a credential is accepted its **Token
+Status List** reference is resolved and checked (fetch the list, trust its
+signer through go-trust, read the revocation bit) — a revoked or unresolvable
+status fails the whole push, fail-closed. All credentials must be accepted for
+the push to be accepted. The verification runs on a bounded blocking pool, and a
+bounded per-client **rate limit** sheds floods before any work. A replay guard
+refuses a nonce already accepted within its freshness window, and only SD-JWT is
+supported (mdoc fails closed).
+
+The endpoint is **opt-in**: set `SIROS_VERIFIER_PUSH_ENABLED=1` and
+`SIROS_VERIFIER_PUSH_AUDIENCE=x509_san_dns:<your verifier id>` (the exact
+identifier the holder binds to; not derived from `base_url`). Optionally
+`SIROS_VERIFIER_PUSH_MAX_AGE_SECS` (default 300); `SIROS_VERIFIER_PUSH_ROLE`
+(the issuer role the trust query asks go-trust about; default `sd-jwt-vc-issuer`
+— must match the go-trust policy); `SIROS_VERIFIER_PUSH_STATUS_KEY_SOURCE`
+(`x5c` | `jwk` | `x5c-or-jwk`, default `x5c` — how the status-list signer's key
+is resolved); and `SIROS_VERIFIER_PUSH_RATE_PER_MIN` (default 60 per client per
+minute; `0` disables). The rate limit keys on the forwarded client address, so
+it is per-client only behind a proxy that sets a trustworthy `X-Forwarded-For`
+(strip any client-supplied value); otherwise it degrades to one global bucket.
+Absent the flag the route is not served.
+
 ## Choose an integration
 
 ### 1. Deploy the verifier gateway
