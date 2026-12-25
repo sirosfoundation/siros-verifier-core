@@ -121,18 +121,30 @@ impl ReplayCache {
         seen.contains_key(nonce)
     }
 
-    /// Record an accepted nonce until `now + ttl`.
-    fn record(&self, nonce: &str, now: i64, ttl: i64) {
+    /// Is the cache full of still-live markers? Each live entry is protecting a
+    /// valid presentation within its freshness window, so when every slot is
+    /// taken the push is refused (fail closed) rather than evicting a marker —
+    /// a dropped marker would make that already-accepted push replayable. Used
+    /// to reserve capacity *before* accepting.
+    fn is_full(&self, now: i64) -> bool {
         let mut seen = self.seen.lock().expect("replay cache");
         seen.retain(|_, &mut expiry| expiry > now);
-        if seen.len() >= MAX_REPLAY_ENTRIES {
-            // Already purged expired above; drop the soonest-expiring entry to
-            // stay bounded rather than refuse service.
-            if let Some(oldest) = seen.iter().min_by_key(|(_, &e)| e).map(|(k, _)| k.clone()) {
-                seen.remove(&oldest);
-            }
+        seen.len() >= MAX_REPLAY_ENTRIES
+    }
+
+    /// Record an accepted nonce until `now + ttl`. Returns `false` — fail
+    /// closed — when no slot is free without evicting a live marker; the caller
+    /// MUST NOT accept the push in that case. A live replay marker is security
+    /// state, never an expendable cache artifact: it is never evicted.
+    #[must_use]
+    fn try_record(&self, nonce: &str, now: i64, ttl: i64) -> bool {
+        let mut seen = self.seen.lock().expect("replay cache");
+        seen.retain(|_, &mut expiry| expiry > now);
+        if seen.len() >= MAX_REPLAY_ENTRIES && !seen.contains_key(nonce) {
+            return false;
         }
         seen.insert(nonce.to_owned(), now + ttl);
+        true
     }
 }
 
@@ -255,6 +267,17 @@ pub async fn post_push(req: HttpRequest, body: web::Bytes) -> HttpResponse {
             .json(json!({ "error": "this nonce was already accepted (replay)" }));
     }
 
+    // Reserve replay capacity before doing any work: if every slot is holding a
+    // live marker, refuse rather than evict one (evicting would reopen an
+    // already-accepted push to replay inside its freshness window).
+    if replay().is_full(now) {
+        return HttpResponse::ServiceUnavailable()
+            .insert_header(("Retry-After", state.max_age_secs.max(1).to_string()))
+            .json(json!({
+                "error": "replay-protection capacity exhausted; retry after the freshness window"
+            }));
+    }
+
     // 2. Resolve the issuer keys: discover each presentation's issuer
     // (/.well-known/jwt-vc-issuer) and fetch its JWKS — the same resolver the
     // request-initiated flow uses. IssuerJwksPreloaded falls back to the x5c
@@ -352,8 +375,15 @@ pub async fn post_push(req: HttpRequest, body: web::Bytes) -> HttpResponse {
     }
 
     // Record the nonce only on overall acceptance (a replay is refused above).
-    if all_accepted {
-        replay().record(&assertion.nonce, now, state.max_age_secs.max(1));
+    // If the slot can no longer be reserved without evicting a live marker
+    // (the cache filled since the up-front check), fail closed: do not return
+    // an acceptance we cannot protect against replay.
+    if all_accepted && !replay().try_record(&assertion.nonce, now, state.max_age_secs.max(1)) {
+        return HttpResponse::ServiceUnavailable()
+            .insert_header(("Retry-After", state.max_age_secs.max(1).to_string()))
+            .json(json!({
+                "error": "replay-protection capacity exhausted; retry after the freshness window"
+            }));
     }
     HttpResponse::Ok().json(json!({
         "accepted": all_accepted,
@@ -371,6 +401,24 @@ mod tests {
             window_secs: 60,
             table: Mutex::new(HashMap::new()),
         }
+    }
+
+    #[test]
+    fn replay_cache_fails_closed_when_full_of_live_markers() {
+        let cache = ReplayCache::default();
+        let (now, ttl) = (1_000_i64, 300_i64);
+        // Fill to capacity with live markers.
+        for i in 0..MAX_REPLAY_ENTRIES {
+            assert!(cache.try_record(&format!("n{i}"), now, ttl));
+        }
+        assert!(cache.is_full(now));
+        // A NEW nonce is refused — a live marker is never evicted to admit it.
+        assert!(!cache.try_record("new", now, ttl));
+        // An already-held nonce still refreshes (no eviction needed).
+        assert!(cache.try_record("n0", now, ttl));
+        // Once the freshness window passes, expired slots free up and admit.
+        assert!(!cache.is_full(now + ttl + 1));
+        assert!(cache.try_record("new", now + ttl + 1, ttl));
     }
 
     #[test]
