@@ -269,7 +269,7 @@ pub fn wallet_respond_dc_api_stateless(
 }
 
 fn state_of(jar: &str) -> Result<String> {
-    use crate::{sdjwt, Error};
+    use crate::sdjwt;
     use jose_rs::jws;
     let header = jws::decode_header(jar)?;
     let chain = sdjwt::x5c_chain(&header)?;
