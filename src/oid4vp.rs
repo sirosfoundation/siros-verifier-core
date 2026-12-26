@@ -1233,7 +1233,20 @@ pub fn open_response(session: &Session, jwe: &str, now: i64) -> Result<OpenedRes
     if let Some(err) = body.get("error") {
         return Err(policy(format!("wallet returned an error: {err}")));
     }
-    if body.get("state").and_then(Value::as_str) != Some(session.state.as_str()) {
+    // The state binding, per channel (siros-vc#156's decision, mirrored):
+    // the direct_post modes REQUIRE state — the body's state must equal the
+    // session's. The DC API form carries none: the session is identified by
+    // the response's own encryption (this JWE was decryptable only with
+    // THIS session's key — the kid check above — and the request armed with
+    // a recorded origin). A DC API body that DOES carry state still has to
+    // match it; only its absence is tolerated, and only on the DC API mode.
+    if session.response_mode == "dc_api.jwt" {
+        if let Some(state) = body.get("state").and_then(Value::as_str) {
+            if state != session.state {
+                return Err(integrity("state mismatch"));
+            }
+        }
+    } else if body.get("state").and_then(Value::as_str) != Some(session.state.as_str()) {
         return Err(integrity("state mismatch"));
     }
     let vp_token = body

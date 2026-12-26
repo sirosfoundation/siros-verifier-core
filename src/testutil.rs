@@ -252,7 +252,44 @@ pub fn wallet_respond_dc_api(
     now: i64,
     origin: &str,
 ) -> Result<String> {
-    wallet_respond_inner(jar, holder, creds, now, Some(origin))
+    wallet_respond_dc_api_state(jar, holder, creds, now, origin, Some(&state_of(jar)?))
+}
+
+/// A DC API response whose body carries NO `state` member — the v2 wallet's
+/// DC API form (siros-vc#156): the session is identified by the response's
+/// own encryption, not by a state echo.
+pub fn wallet_respond_dc_api_stateless(
+    jar: &str,
+    holder: &Jwk,
+    creds: &[WalletCredential],
+    now: i64,
+    origin: &str,
+) -> Result<String> {
+    wallet_respond_dc_api_state(jar, holder, creds, now, origin, None)
+}
+
+fn state_of(jar: &str) -> Result<String> {
+    use crate::sdjwt;
+    use jose_rs::jws;
+    let header = jws::decode_header(jar)?;
+    let chain = sdjwt::x5c_chain(&header)?;
+    let leaf_key = sdjwt::jwk_from_cert_der(&chain[0])?;
+    let payload: Value =
+        serde_json::from_slice(&jws::compact::verify_with_jwk(&leaf_key, jar)?).expect("jar json");
+    Ok(payload["state"].as_str().unwrap().to_owned())
+}
+
+/// A DC API response with the `state` member chosen by the caller: `None`
+/// omits it, `Some(s)` echoes `s`.
+pub fn wallet_respond_dc_api_state(
+    jar: &str,
+    holder: &Jwk,
+    creds: &[WalletCredential],
+    now: i64,
+    origin: &str,
+    state: Option<&str>,
+) -> Result<String> {
+    wallet_respond_inner_state(jar, holder, creds, now, Some(origin), state)
 }
 
 /// Encrypt a response using the same public agreement and AES-GCM primitives
@@ -338,6 +375,25 @@ fn wallet_respond_inner(
     now: i64,
     dc_api_origin: Option<&str>,
 ) -> Result<String> {
+    wallet_respond_inner_state(
+        jar,
+        holder,
+        creds,
+        now,
+        dc_api_origin,
+        Some(&state_of(jar)?),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn wallet_respond_inner_state(
+    jar: &str,
+    holder: &Jwk,
+    creds: &[WalletCredential],
+    now: i64,
+    dc_api_origin: Option<&str>,
+    state: Option<&str>,
+) -> Result<String> {
     use crate::{oid4vp, sdjwt};
     use jose_rs::algorithm::{JweAlgorithm, JweEncryption};
     use jose_rs::jws;
@@ -377,7 +433,10 @@ fn wallet_respond_inner(
         let pres = present(c.issued, c.disclose, Some(kb), HashAlg::Sha256)?;
         vp.insert(c.id.to_owned(), json!([pres]));
     }
-    let body = json!({ "vp_token": vp, "state": payload["state"] });
+    let body = match state {
+        Some(s) => json!({ "vp_token": vp, "state": s }),
+        None => json!({ "vp_token": vp }),
+    };
 
     let enc_jwk: Jwk =
         serde_json::from_value(payload["client_metadata"]["jwks"]["keys"][0].clone())

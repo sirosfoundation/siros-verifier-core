@@ -355,6 +355,31 @@ fn dc_api_uses_the_browser_origin_for_holder_binding() {
     )
     .unwrap();
     assert!(process_response(&session, &wrong_origin, NOW + 1, &X5cLeaf).is_err());
+
+    // siros-vc#156's decision, mirrored: the DC API form carries NO state —
+    // the session is identified by the response's own encryption (the JWE
+    // decrypts only with this session's key, the kid matches, and the
+    // request was armed with the recorded origin).
+    let stateless =
+        wallet_respond_dc_api_stateless(&jar, &w.holder, &credentials, NOW, origin).unwrap();
+    let verified = process_response(&session, &stateless, NOW + 1, &X5cLeaf).unwrap();
+    assert_eq!(verified[0].verified.claims().unwrap()["given_name"], "Ada");
+
+    // A DC API body that DOES carry state must still match it.
+    let wrong_state = wallet_respond_dc_api_state(
+        &jar,
+        &w.holder,
+        &credentials,
+        NOW,
+        origin,
+        Some("an-attacker-chosen-state"),
+    )
+    .unwrap();
+    assert!(process_response(&session, &wrong_state, NOW + 1, &X5cLeaf).is_err());
+
+    // The direct_post modes keep REQUIRING state: a state-less direct_post
+    // response refuses (checked in the direct_post tests' state-mismatch
+    // cases — the plain path and the encrypted one both demand it).
 }
 
 #[test]
