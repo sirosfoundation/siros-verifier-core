@@ -41,9 +41,7 @@ M = [
  ("sd", 'if m.len() != 1 {', 'if false {', "array digest object extra members"),
  ("vp", 'if now >= session.expires_at {', 'if false {', "session expiry", "all"),
  ("vp", 'if state != session.state {', 'if false {', "156 dc_api state match", "all"),
- ("vp", 'if session.response_mode == "dc_api.jwt" {
-        if let Some(state) = body.get("state").and_then(Value::as_str) {', 'if false {
-        if let Some(state) = body.get("state").and_then(Value::as_str) {', "156 dc_api stateless channel"),
+ ("vp", 'if session.response_mode == "dc_api.jwt" {\n        if let Some(state) = body.get("state").and_then(Value::as_str) {', 'if false {\n        if let Some(state) = body.get("state").and_then(Value::as_str) {', "156 dc_api stateless channel"),
  ("vp", 'let action = credential_issuer_action.unwrap_or(role);', 'let action = role;', "309 role-derived sd-jwt action"),
  ("vp", 'let action = credential_issuer_action.unwrap_or(mdoc_role);', 'let action = mdoc_role;', "309 role-derived mdoc action"),
  ("vp", 'if protected.kid.as_deref() != session.enc_key.kid.as_deref() {', 'if false {', "response kid"),
